@@ -107,61 +107,81 @@ test.each([
   { route: "empty", command: "editqueue" },
   { route: "empty", command: "queue" },
   { route: "queued", command: "editqueue" },
-])("/$command is discoverable and opens the queue on the $route screen", async ({ route, command }) => {
-  const session = {
-    id: "ses_discover_queue",
-    title: "Queue discovery",
-    projectID: "proj_test",
-    location: { directory },
-    time: { created: 1, updated: 1 },
-  }
-  const writes: string[] = []
-  await using setup = await createAppFixture({
-    width: 100,
-    height: 36,
-    args: route === "home" ? {} : { sessionID: session.id },
-    fetch: (url, request) => {
-      // The session footer reads its goal through a read-only POST RPC during mount.
-      if (request.method !== "GET" && url.pathname !== "/api/rpc/opencode.goal/get")
-        writes.push(`${request.method} ${url.pathname}`)
-      if (url.pathname === "/api/session") return json({ data: route === "home" ? [] : [session], cursor: {} })
-      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
-      if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
-      if (url.pathname === "/api/experimental/flag")
-        return json({ location: { directory }, data: { queue_manager: true } })
-      if (url.pathname === `/api/session/${session.id}/inbox`)
-        return json({
-          data:
-            route === "queued"
-              ? [
-                  {
-                    id: "msg_discover_queue",
-                    sessionID: session.id,
-                    time: { created: 2 },
-                    type: "user",
-                    delivery: "queue",
-                    payload: { text: "Find this queued task" },
-                    experimental: { revision: "before" },
-                  },
-                ]
-              : [],
-        })
-      return undefined
-    },
-  })
-  await setup.ready
-  await setup.waitForFrame(() => setup.renderer.currentFocusedEditor instanceof TextareaRenderable)
-  await setup.mockInput.typeText(`/${command}`)
-  await setup.waitForFrame((frame) => frame.includes(`/${command}`) && frame.includes("Manage queued prompts"))
-  setup.mockInput.pressEnter()
-  const frame = await setup.waitForFrame(
-    (frame) =>
-      frame.includes("Queued prompts") &&
-      frame.includes(route === "queued" ? "Find this queued task" : "No queued prompts"),
-  )
-  if (route !== "queued") expect(frame).not.toContain("the Queue prompt shortcut")
-  expect(writes).toEqual([])
-})
+  { route: "queued", command: "queue" },
+  { route: "home", command: "queue", direct: true },
+  { route: "empty", command: "queue", direct: true },
+])(
+  "/$command is discoverable and opens the queue on the $route screen (direct=$direct)",
+  async ({ route, command, direct }) => {
+    const session = {
+      id: "ses_discover_queue",
+      title: "Queue discovery",
+      projectID: "proj_test",
+      location: { directory },
+      time: { created: 1, updated: 1 },
+    }
+    const writes: string[] = []
+    await using setup = await createAppFixture({
+      width: 100,
+      height: 36,
+      args: route === "home" ? {} : { sessionID: session.id },
+      fetch: (url, request) => {
+        // The session footer reads its goal through a read-only POST RPC during mount.
+        if (request.method !== "GET" && url.pathname !== "/api/rpc/opencode.goal/get")
+          writes.push(`${request.method} ${url.pathname}`)
+        if (url.pathname === "/api/session") return json({ data: route === "home" ? [] : [session], cursor: {} })
+        if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+        if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
+        if (url.pathname === "/api/experimental/flag")
+          return json({ location: { directory }, data: { queue_manager: true } })
+        if (url.pathname === "/api/command")
+          return json({
+            location: { directory },
+            data: [
+              { name: "queue", description: "SERVER COMMAND MUST BE SHADOWED" },
+              { name: "editqueue", description: "SERVER COMMAND MUST BE SHADOWED" },
+              { name: "queue_remote", description: "Nonconflicting server command" },
+              { name: "editqueue_remote", description: "Nonconflicting server command" },
+            ],
+          })
+        if (url.pathname === `/api/session/${session.id}/inbox`)
+          return json({
+            data:
+              route === "queued"
+                ? [
+                    {
+                      id: "msg_discover_queue",
+                      sessionID: session.id,
+                      time: { created: 2 },
+                      type: "user",
+                      delivery: "queue",
+                      payload: { text: "Find this queued task" },
+                      experimental: { revision: "before" },
+                    },
+                  ]
+                : [],
+          })
+        return undefined
+      },
+    })
+    await setup.ready
+    await setup.waitForFrame(() => setup.renderer.currentFocusedEditor instanceof TextareaRenderable)
+    await setup.mockInput.typeText(`/${command}`)
+    const menu = await setup.waitForFrame(
+      (frame) => frame.includes(`/${command}_remote`) && frame.includes("Manage queued prompts"),
+    )
+    expect(menu).not.toContain("SERVER COMMAND MUST BE SHADOWED")
+    if (direct) setup.mockInput.pressEscape()
+    setup.mockInput.pressEnter()
+    const frame = await setup.waitForFrame(
+      (frame) =>
+        frame.includes("Queued prompts") &&
+        frame.includes(route === "queued" ? "Find this queued task" : "No queued prompts"),
+    )
+    if (route !== "queued") expect(frame).not.toContain("the Queue prompt shortcut")
+    expect(writes).toEqual([])
+  },
+)
 
 test("the full TUI opens the queue while busy and saves edits without interrupting or resubmitting a prompt", async () => {
   const session = {
@@ -225,6 +245,8 @@ test("the full TUI opens the queue while busy and saves edits without interrupti
       frame.includes("Edit queued prompt") && setup.renderer.currentFocusedEditor instanceof TextareaRenderable,
   )
   await setup.mockInput.typeText("Updated ")
+  setup.mockInput.pressEnter()
+  await setup.mockInput.typeText("Second edited line")
   setup.mockInput.pressKey("s", { ctrl: true })
   const edit = await saved.promise
   expect(edit).toMatchObject({
@@ -232,6 +254,7 @@ test("the full TUI opens the queue while busy and saves edits without interrupti
     sources: [{ id: "msg_queued", revision: "Queued task with pasted context" }],
   })
   expect(text).toContain("Updated ")
+  expect(text).toContain("\nSecond edited line")
   await setup.waitForFrame((frame) => frame.includes("Queued prompts") && frame.includes("Updated"))
   expect(
     calls.some((call) => call.includes("/interrupt") || call.includes("/prompt") || call.startsWith("DELETE")),

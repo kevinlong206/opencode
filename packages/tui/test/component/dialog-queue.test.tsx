@@ -41,6 +41,7 @@ async function fixture(
     loading?: boolean
     loadError?: string
     steering?: number
+    height?: number
   } = {},
 ) {
   const mutations: SessionInbox.QueueEdit[] = []
@@ -83,7 +84,7 @@ async function fixture(
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width, height: 36, kittyKeyboard: true },
+    { width, height: options.height ?? 36, kittyKeyboard: true },
   )
   app.renderer.start()
   await app.waitForFrame((frame) => frame.includes("Queued prompts"))
@@ -146,18 +147,21 @@ test.each([100, 44])(
     try {
       expect(setup.app.captureCharFrame()).toContain("1. First prompt")
       setup.app.mockInput.pressArrow("down")
-      setup.app.mockInput.pressArrow("up", { ctrl: true })
+      setup.app.mockInput.pressKey("k", { shift: true })
       await setup.app.waitFor(() => setup.mutations.length === 1)
       expect(setup.mutations).toEqual([
         { type: "up", sources: [{ id: SessionMessage.ID.make("msg_second"), revision: "second-revision" }] },
       ])
+      setup.app.mockInput.pressKey("j", { shift: true })
+      await setup.app.waitFor(() => setup.mutations.length === 2)
+      expect(setup.mutations[1]).toMatchObject({ type: "down", sources: [{ id: "msg_second" }] })
     } finally {
       setup.app.renderer.destroy()
     }
   },
 )
 
-test("Enter opens a multiline editor, Escape discards, and Ctrl+S explicitly saves text and retained attachments", async () => {
+test("Enter opens the editor, :q! discards, and Ctrl+S explicitly saves text and retained attachments", async () => {
   await using tmp = await tmpdir()
   const setup = await fixture(tmp.path)
   try {
@@ -165,6 +169,9 @@ test("Enter opens a multiline editor, Escape discards, and Ctrl+S explicitly sav
     await setup.app.waitFor(() => setup.app.renderer.currentFocusedEditor instanceof TextareaRenderable)
     await setup.app.waitForFrame((frame) => frame.includes("Edit queued prompt"))
     setup.app.mockInput.pressEscape()
+    await setup.app.waitForFrame((frame) => frame.includes("-- NORMAL --"))
+    await setup.app.mockInput.typeText(":q!")
+    setup.app.mockInput.pressEnter()
     await setup.app.waitForFrame((frame) => frame.includes("Queued prompts"))
     expect(setup.mutations).toEqual([])
     setup.app.mockInput.pressEnter()
@@ -179,6 +186,122 @@ test("Enter opens a multiline editor, Escape discards, and Ctrl+S explicitly sav
     })
     expect(setup.mutations[0]?.type === "edit" ? setup.mutations[0].text : "").toContain("Edited ")
     expect(setup.mutations[0]?.type === "edit" ? setup.mutations[0].text : "").toContain("pasted context")
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test("Enter really inserts multiple lines instead of submitting or saving the editor", async () => {
+  await using tmp = await tmpdir()
+  const setup = await fixture(tmp.path)
+  try {
+    setup.app.mockInput.pressEnter()
+    await setup.app.waitFor(() => setup.app.renderer.currentFocusedEditor instanceof TextareaRenderable)
+    setup.app.mockInput.pressEnter()
+    await setup.app.mockInput.typeText("new line one")
+    setup.app.mockInput.pressEnter()
+    await setup.app.mockInput.typeText("new line two")
+    expect(setup.app.renderer.currentFocusedEditor?.plainText).toEndWith("\nnew line one\nnew line two")
+    expect(setup.mutations).toEqual([])
+    setup.app.mockInput.pressKey("s", { ctrl: true })
+    await setup.app.waitFor(() => setup.mutations.length === 1)
+    expect(setup.mutations[0]?.type === "edit" ? setup.mutations[0].text : "").toEndWith("\nnew line one\nnew line two")
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test("basic Vim motions, insertion, line deletion, undo/redo, and :wq operate on the native buffer", async () => {
+  await using tmp = await tmpdir()
+  const text = "alpha beta\nsecond line\nlast"
+  const setup = await fixture(tmp.path, 100, false, { initial: [{ ...prompts[0], text, payload: { text } }] })
+  try {
+    setup.app.mockInput.pressEnter()
+    await setup.app.waitFor(() => setup.app.renderer.currentFocusedEditor instanceof TextareaRenderable)
+    setup.app.mockInput.pressEscape()
+    await setup.app.waitForFrame((frame) => frame.includes("-- NORMAL --"))
+    await setup.app.mockInput.typeText("ggw")
+    expect(setup.app.renderer.currentFocusedEditor?.logicalCursor).toMatchObject({ row: 0, col: 6 })
+    await setup.app.mockInput.typeText("bljk0$a!")
+    expect(setup.app.renderer.currentFocusedEditor?.plainText).toBe("alpha beta!\nsecond line\nlast")
+    setup.app.mockInput.pressEscape()
+    await setup.app.mockInput.typeText("dd")
+    expect(setup.app.renderer.currentFocusedEditor?.plainText).toBe("second line\nlast")
+    await setup.app.mockInput.typeText("u")
+    expect(setup.app.renderer.currentFocusedEditor?.plainText).toBe("alpha beta!\nsecond line\nlast")
+    setup.app.mockInput.pressKey("r", { ctrl: true })
+    expect(setup.app.renderer.currentFocusedEditor?.plainText).toBe("second line\nlast")
+    await setup.app.mockInput.typeText("oinserted")
+    expect(setup.app.renderer.currentFocusedEditor?.plainText).toBe("second line\ninserted\nlast")
+    setup.app.mockInput.pressEscape()
+    await setup.app.mockInput.typeText(":wq")
+    setup.app.mockInput.pressEnter()
+    await setup.app.waitFor(() => setup.mutations.length === 1)
+    expect(setup.mutations[0]).toMatchObject({ type: "edit", text: "second line\ninserted\nlast" })
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test("Vim edits respect Unicode graphemes and leave attachments intact", async () => {
+  await using tmp = await tmpdir()
+  const text = "é🙂 first\n東京 tail"
+  const setup = await fixture(tmp.path, 100, false, {
+    initial: [{ ...prompts[0], text, payload: { ...prompts[0].payload, text } }],
+  })
+  try {
+    setup.app.mockInput.pressEnter()
+    await setup.app.waitFor(() => setup.app.renderer.currentFocusedEditor instanceof TextareaRenderable)
+    setup.app.mockInput.pressEscape()
+    await setup.app.mockInput.typeText("gglx")
+    expect(setup.app.renderer.currentFocusedEditor?.plainText).toBe("é first\n東京 tail")
+    await setup.app.mockInput.typeText(":wq")
+    setup.app.mockInput.pressEnter()
+    await setup.app.waitFor(() => setup.mutations.length === 1)
+    expect(setup.mutations[0]).toMatchObject({ type: "edit", text: "é first\n東京 tail", files: [0] })
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test("NORMAL keys do not become prompt text and a multiline paste reenters INSERT", async () => {
+  await using tmp = await tmpdir()
+  const setup = await fixture(tmp.path)
+  try {
+    setup.app.mockInput.pressEnter()
+    await setup.app.waitFor(() => setup.app.renderer.currentFocusedEditor instanceof TextareaRenderable)
+    const original = setup.app.renderer.currentFocusedEditor?.plainText
+    setup.app.mockInput.pressEscape()
+    await setup.app.mockInput.typeText("zz?")
+    setup.app.mockInput.pressEscape()
+    expect(setup.app.renderer.currentFocusedEditor?.plainText).toBe(original)
+    await setup.app.mockInput.pasteBracketedText("👩‍💻\nnew pasted line")
+    await setup.app.waitForFrame((frame) => frame.includes("-- INSERT --"))
+    expect(setup.app.renderer.currentFocusedEditor?.plainText).toContain("👩‍💻\nnew pasted line")
+    const pasted = setup.app.renderer.currentFocusedEditor?.plainText
+    setup.app.mockInput.pressCtrlC()
+    expect(setup.app.renderer.currentFocusedEditor?.plainText).toBe(pasted)
+    await setup.app.waitForFrame((frame) => frame.includes("-- NORMAL --"))
+    setup.app.mockInput.pressKey("s", { ctrl: true })
+    await setup.app.waitFor(() => setup.mutations.length === 1)
+    expect(setup.mutations[0]).toMatchObject({ type: "edit", files: [0] })
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test.each([
+  { width: 44, height: 24 },
+  { width: 100, height: 24 },
+])("Vim mode and save controls fit a short editor (%j)", async (size) => {
+  await using tmp = await tmpdir()
+  const setup = await fixture(tmp.path, size.width, false, { height: size.height, newDesigns: true })
+  try {
+    setup.app.mockInput.pressEnter()
+    const frame = await setup.app.waitForFrame((frame) => frame.includes("-- INSERT --"))
+    expect(frame).toContain("save")
+    expect(frame).toContain("attachments")
+    expect(frame).toContain(":q!")
   } finally {
     setup.app.renderer.destroy()
   }

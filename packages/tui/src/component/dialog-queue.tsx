@@ -1,6 +1,6 @@
 import { TextareaRenderable } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, Match, onMount, Switch } from "solid-js"
+import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { createEffect, createMemo, createSignal, Match, onCleanup, onMount, Switch } from "solid-js"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Keymap } from "../context/keymap"
@@ -319,14 +319,159 @@ function QueuePromptEditor(props: {
   const theme = useTheme().surface("dialog")
   const dimensions = useTerminalDimensions()
   const cursorStyle = useCursorStyle()
+  const renderer = useRenderer()
+  const keymap = Keymap.use()
   const [target, setTarget] = createSignal<TextareaRenderable>()
+  const [mode, setMode] = createSignal<"insert" | "normal">("insert")
+  const [command, setCommand] = createSignal<string>()
+  const [pending, setPending] = createSignal("")
+  const [notice, setNotice] = createSignal("")
+  const save = () => {
+    const textarea = target()
+    if (textarea) props.onChange(textarea.plainText)
+    props.onSave()
+  }
+  const normalCursor = (textarea: TextareaRenderable) => {
+    if (textarea.logicalCursor.col > 0 && textarea.logicalCursor.col === textarea.editBuffer.getEOL().col)
+      textarea.moveCursorLeft()
+  }
+
+  // Own Enter/Escape and NORMAL-mode text before the shared managed-input layer sees them. The interceptor
+  // is scoped to this focused textarea: it cannot edit the composer or leak Vim bindings into other dialogs.
+  onCleanup(
+    keymap.intercept(
+      "key",
+      ({ event, consume }) => {
+        const textarea = target()
+        if (!textarea || renderer.currentFocusedEditor !== textarea) return
+        if (props.busy) return consume()
+        const modified = event.ctrl || event.meta || event.option || event.super || event.hyper
+        if (event.name === "escape" || (event.ctrl && event.name === "c")) {
+          consume()
+          if (mode() === "insert" && textarea.logicalCursor.col > 0) textarea.moveCursorLeft()
+          setMode("normal")
+          setCommand(undefined)
+          setPending("")
+          setNotice("")
+          return
+        }
+        if (mode() === "insert") {
+          if (event.name !== "return" || modified) return
+          consume()
+          textarea.newLine()
+          return
+        }
+        if (event.ctrl && event.name === "r") {
+          consume()
+          textarea.redo()
+          normalCursor(textarea)
+          return
+        }
+        if (modified) return
+        consume()
+        if (command() !== undefined) {
+          if (event.name === "return") {
+            const text = command()?.trim()
+            setCommand(undefined)
+            if (text === "wq" || text === "x") return save()
+            if (text === "q!") return props.onCancel()
+            setNotice(`Unsupported command :${text}. Use :wq to save or :q! to discard.`)
+            return
+          }
+          if (event.name === "backspace") return setCommand((text) => text?.slice(0, -1))
+          if (/^[^\p{C}\p{Zl}\p{Zp}]+$/u.test(event.sequence)) setCommand((text) => (text ?? "") + event.sequence)
+          return
+        }
+        const key = event.sequence.length === 1 && !/\p{C}/u.test(event.sequence) ? event.sequence : event.name
+        const sequence = pending() + key
+        setPending("")
+        setNotice("")
+        if (sequence === "gg") {
+          textarea.gotoBufferHome()
+          return
+        }
+        if (sequence === "dd") {
+          textarea.deleteLine()
+          normalCursor(textarea)
+          return
+        }
+        if (key === "g" || key === "d") return setPending(key)
+        if (key === ":") return setCommand("")
+        if (key === "i") return setMode("insert")
+        if (key === "a") {
+          if (textarea.logicalCursor.col < textarea.editBuffer.getEOL().col) textarea.moveCursorRight()
+          setMode("insert")
+          return
+        }
+        if (key === "A") {
+          textarea.gotoLineEnd()
+          setMode("insert")
+          return
+        }
+        if (key === "I") {
+          const line = textarea.plainText.split("\n")[textarea.logicalCursor.row] ?? ""
+          textarea.setCursor(
+            textarea.logicalCursor.row,
+            textarea.editBuffer.measureText(line.match(/^\s*/u)?.[0] ?? ""),
+          )
+          setMode("insert")
+          return
+        }
+        if (key === "o") {
+          textarea.gotoLineEnd()
+          textarea.newLine()
+          setMode("insert")
+          return
+        }
+        if (key === "O") {
+          textarea.gotoLineStart()
+          textarea.newLine()
+          textarea.moveCursorUp()
+          setMode("insert")
+          return
+        }
+        if (key === "h" || key === "left") {
+          if (textarea.logicalCursor.col > 0) textarea.moveCursorLeft()
+          return
+        }
+        if (key === "l" || key === "right") {
+          if (textarea.logicalCursor.col < textarea.editBuffer.getEOL().col) textarea.moveCursorRight()
+          normalCursor(textarea)
+          return
+        }
+        if (key === "j" || key === "down") textarea.editBuffer.moveCursorDown()
+        if (key === "k" || key === "up") textarea.editBuffer.moveCursorUp()
+        if (key === "0" || key === "home") textarea.gotoLineStart()
+        if (key === "$" || key === "end") textarea.gotoLineEnd()
+        if (key === "G") textarea.gotoBufferEnd()
+        if (key === "w" || key === "b") {
+          const index = textarea.editBuffer.cellOffsetToStringIndex(textarea.cursorOffset)
+          const text = textarea.plainText
+          const distance =
+            key === "w"
+              ? (text.slice(index).match(/^(?:[\p{L}\p{N}\p{M}_]+|[^\p{L}\p{N}\p{M}_\s]+)?\s*/u)?.[0].length ?? 0)
+              : -(
+                  text.slice(0, index).match(/(?:[\p{L}\p{N}\p{M}_]+|[^\p{L}\p{N}\p{M}_\s]+)\s*$/u)?.[0].length ?? index
+                )
+          textarea.cursorOffset = textarea.editBuffer.stringIndexToCellOffset(index + distance)
+        }
+        if (key === "x" && textarea.logicalCursor.col < textarea.editBuffer.getEOL().col) textarea.deleteChar()
+        if (key === "D") textarea.deleteToLineEnd()
+        if (key === "u") textarea.undo()
+        if (key === "return") textarea.setCursor(Math.min(textarea.lineCount - 1, textarea.logicalCursor.row + 1), 0)
+        normalCursor(textarea)
+      },
+      { priority: 100 },
+    ),
+  )
+
   Keymap.createLayer(() => ({
     mode: "modal",
+    target,
     priority: 2,
     enabled: !props.busy,
     commands: [
-      { id: "queued_prompt.save", title: "Save queued prompt", run: props.onSave },
-      { bind: "escape", title: "Discard edits", run: props.onCancel },
+      { id: "queued_prompt.save", title: "Save queued prompt", run: save },
       {
         id: "queued_prompt.attachments",
         title: "Choose attachments",
@@ -335,46 +480,75 @@ function QueuePromptEditor(props: {
       },
     ],
   }))
-  onMount(() => target()?.focus())
+  onMount(() => {
+    target()?.focus()
+    target()?.gotoBufferEnd()
+  })
   createEffect(() => {
     const textarea = target()
-    if (textarea) textarea.traits = props.busy ? { suspend: true } : {}
+    if (textarea)
+      textarea.traits = { capture: ["escape", "navigate", "submit"], status: mode().toUpperCase(), suspend: props.busy }
   })
   return (
     <DialogLayout
       header={
         <DialogHeader
           title={props.title}
+          closeLabel="discard"
           onClose={() => {
             if (!props.busy) props.onCancel()
           }}
         />
       }
       footer={{
+        wrap: true,
         actions: {
-          primary: [{ title: "save", command: "queued_prompt.save", onTrigger: props.onSave }],
-          secondary: props.canEditAttachments
-            ? [{ title: "attachments", command: "queued_prompt.attachments", onTrigger: props.onAttachments }]
-            : [],
+          primary: [{ title: "save", command: "queued_prompt.save", onTrigger: save, disabled: props.busy }],
+          secondary: [
+            { title: "discard", key: ":q!", onTrigger: props.onCancel, disabled: props.busy },
+            ...(props.canEditAttachments
+              ? [
+                  {
+                    title: "attachments",
+                    command: "queued_prompt.attachments",
+                    onTrigger: props.onAttachments,
+                    disabled: props.busy,
+                  },
+                ]
+              : []),
+          ],
         },
       }}
     >
       <text fg={theme.text.muted}>
-        Enter inserts a newline. Escape discards edits. {props.attachments} attachments retained.
+        {mode() === "insert"
+          ? "Enter adds a newline · Esc: NORMAL mode"
+          : "i/a/o: insert · h/j/k/l: move · x/dd: delete · u: undo"}
+      </text>
+      <text fg={theme.text.formfield.base}>
+        {command() !== undefined ? `:${command()}` : `-- ${mode().toUpperCase()} -- ${pending()}`}
       </text>
       <textarea
         ref={setTarget}
         initialValue={props.text}
-        height={Math.max(3, Math.min(12, Math.floor(dimensions().height * 0.35)))}
+        height={Math.max(3, Math.min(12, Math.floor(dimensions().height * 0.75) - 17))}
         wrapMode="word"
         textColor={theme.text.formfield.base}
         focusedTextColor={theme.text.formfield.base}
         cursorColor={theme.text.base}
-        cursorStyle={cursorStyle()}
+        cursorStyle={mode() === "normal" ? { style: "block", blinking: false } : cursorStyle()}
+        onPaste={(event) => {
+          if (props.busy) return event.preventDefault()
+          setCommand(undefined)
+          setPending("")
+          setMode("insert")
+        }}
         onContentChange={() => props.onChange(target()?.plainText ?? props.text)}
       />
       <text fg={props.error ? theme.text.feedback.error.base : theme.text.muted} wrapMode="word">
-        {props.error || (props.busy ? "Saving…" : "Pastes are editable text; attachments keep their original data.")}
+        {props.error ||
+          notice() ||
+          (props.busy ? "Saving…" : `${props.attachments} attachments retained. Pastes are editable text.`)}
       </text>
     </DialogLayout>
   )

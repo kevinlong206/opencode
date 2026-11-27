@@ -45,24 +45,43 @@ This changes only the Queue prompt shortcut; Enter still steers and `/editqueue`
 
 The commands are available on the start screen and in sessions with an empty queue too; they show an empty-state explanation instead of disappearing.
 
-| In the list      | Action                                            |
-| ---------------- | ------------------------------------------------- |
-| Up / Down        | Select a prompt                                   |
-| Enter            | Edit its full text in a multiline TUI field       |
-| Ctrl + Up / Down | Move the selected prompt one position             |
-| Ctrl + D         | Delete, with confirmation (defaults to Cancel)    |
-| Space            | Mark/unmark prompts for consolidation             |
-| Ctrl + G         | Open a combined draft of marked, adjacent prompts |
-| Ctrl + U         | Return a prompt to the composer (undo)            |
-| Ctrl + Enter     | Steer a prompt into the active work               |
-| Escape           | Close the list                                    |
+`/queue` and `/editqueue` resolve to the TUI manager even if a server/plugin command has the same name. Conflicting server commands are hidden from slash completion. These manager commands do not accept prompt text: queue plain text with the Queue prompt shortcut, not `/queue: ...`.
 
-| In the editor | Action                                                     |
-| ------------- | ---------------------------------------------------------- |
-| Enter         | Insert a newline                                           |
-| Ctrl + S      | Save the edit or consolidation                             |
-| Ctrl + F      | Choose which attachments to retain (single-prompt editing) |
-| Escape        | Discard this draft and return to the list                  |
+| In the list   | Action                                            |
+| ------------- | ------------------------------------------------- |
+| Up / Down     | Select a prompt                                   |
+| Enter         | Edit its full text in a multiline TUI field       |
+| Shift + K / J | Move the selected prompt up / down one position   |
+| Ctrl + D      | Delete, with confirmation (defaults to Cancel)    |
+| Space         | Mark/unmark prompts for consolidation             |
+| Ctrl + G      | Open a combined draft of marked, adjacent prompts |
+| Ctrl + U      | Return a prompt to the composer (undo)            |
+| Ctrl + Enter  | Steer a prompt into the active work               |
+| Escape        | Close the list                                    |
+
+| In the editor | Action                                                      |
+| ------------- | ----------------------------------------------------------- |
+| Enter         | Insert a newline in INSERT mode                             |
+| Ctrl + S      | Save the edit or consolidation and return to the list       |
+| Ctrl + F      | Choose which attachments to retain (single-prompt editing)  |
+| Escape        | Switch from INSERT to NORMAL mode                           |
+| `:wq` + Enter | Save and return to the list (from NORMAL mode)              |
+| `:q!` + Enter | Discard the draft and return to the list (from NORMAL mode) |
+
+### Basic Vim editing
+
+The native editor starts in **INSERT** mode. Enter inserts real line breaks and does not submit a prompt. Escape switches to **NORMAL** mode; the visible mode indicator and block cursor distinguish it from text entry. Escape in NORMAL mode does not discard your draft.
+
+Supported NORMAL-mode keys:
+
+- `h/j/k/l` or arrows: move; `w/b`: word movement; `0/$`: line start/end; `gg/G`: buffer start/end.
+- `i/a`: insert before/after the cursor; `I/A`: insert at the first nonblank character/end of the line.
+- `o/O`: open a line below/above and enter INSERT mode.
+- `x`: delete a character; `D`: delete to the end of the line; `dd`: delete the current line.
+- `u`: undo; Ctrl + R: redo.
+- `:wq` (or `:x`) then Enter: save and return to the manager. `:q!` then Enter: discard the draft.
+
+This is a lightweight native Vim subset, not an external Vim process or a full Vim implementation. Saving applies one queue operation and closes the draft; use `:wq` rather than `:w`.
 
 Attachment selection is keyboard-driven: Enter or Space toggles a file; Escape returns to the editor. Nothing is removed until Ctrl + S. Consolidation retains every attachment; edit the combined prompt afterward to remove individual files. All command bindings are configurable in `cli.json` under `keybinds` (`queued_prompt.*`). The compact `mini` interface keeps its existing picker; this feature is in the full TUI.
 
@@ -72,7 +91,7 @@ Attachment selection is keyboard-driven: Enter or Space toggles a file; Escape r
 - Edits, deletions, moves, and consolidations are durable, atomic inbox operations serialized with prompt delivery. Changes save per operation, not on closing the manager. Conflicting edits from another client are rejected using opaque revisions.
 - Pasted text is shown in full, rather than a paste placeholder. Text changes preserve file/image bytes, agent/skill attachments, and metadata. Attachment mention offsets are removed when text is rewritten because old offsets no longer describe the text.
 - Consolidation is manual text editing, not an AI summary. It preserves all files, agents, and skills. Prompts must be adjacent in actual queue order and have identical metadata. Non-user items (synthetic input, compaction, and directory moves) are barriers: reordering and consolidation cannot cross them.
-- Escape cancels a draft, not earlier saved operations. A failed save keeps the draft open. If a save's response is lost, inspect the refreshed queue before retrying; edits are revision-checked, not blindly resubmitted.
+- `:q!` or the clickable discard action cancels a draft, not earlier saved operations. A failed save keeps the draft open. If a save's response is lost, inspect the refreshed queue before retrying; edits are revision-checked, not blindly resubmitted.
 
 ## Focused verification
 

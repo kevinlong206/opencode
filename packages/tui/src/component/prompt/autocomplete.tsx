@@ -490,9 +490,11 @@ export function Autocomplete(props: {
         onSelect: slash.arguments ? () => insertSlash(name) : command.run,
       }))
     })
-    const commandNames = new Set<string>()
+    const commandNames = new Set(results.map((command) => command.display.slice(1)))
 
     for (const serverCommand of data.location.command.list(location.current) ?? []) {
+      // TUI commands and their aliases execute locally; do not offer a second, server-backed meaning.
+      if (commandNames.has(serverCommand.name)) continue
       commandNames.add(serverCommand.name)
       results.push({
         display: "/" + serverCommand.name,

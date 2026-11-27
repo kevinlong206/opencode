@@ -178,7 +178,7 @@ export function DialogLayout(
         <Show when={newDesigns() || props.legacyFooter === undefined} fallback={props.legacyFooter}>
           <Show when={props.footer}>
             {(footer) => (
-              <DialogFooter actions={footer().actions} inset={footer().inset}>
+              <DialogFooter actions={footer().actions} inset={footer().inset} wrap={footer().wrap}>
                 {footer().children}
               </DialogFooter>
             )}

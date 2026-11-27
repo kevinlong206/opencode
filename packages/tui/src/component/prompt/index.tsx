@@ -172,13 +172,12 @@ function formatEditorContext(selection: EditorSelection) {
   return `<system-update>${ranges.join("\n")} This may or may not be relevant to the current task.</system-update>\n`
 }
 
-function argumentSlash(input: string, commands: readonly KeymapCommand[]) {
+function localSlash(input: string, commands: readonly KeymapCommand[]) {
   const head = parseSlashHead(input, /\s/)
   if (!head) return
   const command = commands.find(
     (command) =>
-      command.slash?.arguments &&
-      (command.slash.name === head.name || command.slash.aliases?.includes(head.name) === true),
+      command.slash?.name === head.name || command.slash?.aliases?.includes(head.name) === true,
   )
   if (!command) return
   return { command, input: head.arguments }
@@ -1175,7 +1174,7 @@ export function Prompt(props: PromptProps) {
       }),
       renderer.widthMethod,
     )
-    const slash = argumentSlash(inputText, keymapCommands())
+    const slash = localSlash(inputText, keymapCommands())
     if (delivery === "queue" && (store.mode === "shell" || exitWord || slash)) {
       toast.show({ message: "This prompt cannot be queued", variant: "warning" })
       return false
@@ -1185,6 +1184,13 @@ export function Prompt(props: PromptProps) {
       return true
     }
     if (slash) {
+      if (!slash.command.slash?.arguments && slash.input.trim()) {
+        toast.show({
+          message: "This TUI command does not accept arguments. Use Queue prompt to enqueue text.",
+          variant: "warning",
+        })
+        return false
+      }
       clearPrompt()
       await slash.command.run(slash.input)
       return true
