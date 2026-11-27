@@ -30,6 +30,19 @@ Queue prompts normally, then open **`/editqueue`**, **`/queue`**, **Manage queue
 
 In the full TUI, the default **Queue prompt** shortcut is **Ctrl + X, then Enter** (leader + Enter). **Enter alone steers** the active work instead of queueing a separate follow-up. The manager shows pending queued prompts, not prompts already delivered into the conversation. Its empty state distinguishes loading, fetch failures, and pending steering input; it also displays the configured queue shortcut.
 
+To queue with **Ctrl + Q** as well, merge this setting into `~/.config/opencode/cli.json` (preserving other settings):
+
+```json
+{
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "keybinds": {
+    "prompt.queue": "ctrl+q,<leader>return"
+  }
+}
+```
+
+This changes only the Queue prompt shortcut; Enter still steers and `/editqueue` still opens the manager. The TUI watches `cli.json` and applies the change live, without a rebuild or restart.
+
 The commands are available on the start screen and in sessions with an empty queue too; they show an empty-state explanation instead of disappearing.
 
 | In the list      | Action                                            |
