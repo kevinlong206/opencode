@@ -2,8 +2,94 @@ import { expect, test } from "bun:test"
 import { TextareaRenderable } from "@opentui/core"
 import { Schema } from "effect"
 import { SessionInbox } from "@opencode/schema/session-inbox"
+import type { SessionInboxUser } from "@opencode/client"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
+
+test("the actual Queue prompt key sends queue delivery and the admitted prompt appears in /editqueue", async () => {
+  const session = {
+    id: "ses_keyboard_queue",
+    title: "Keyboard queue",
+    projectID: "proj_test",
+    location: { directory },
+    agent: "build",
+    model: { providerID: "demo", id: "queue-model" },
+    time: { created: 1, updated: 1 },
+  }
+  const pending: SessionInboxUser[] = []
+  const accepted = Promise.withResolvers<SessionInboxUser>()
+  const Input = Schema.Struct({ id: Schema.String, text: Schema.String, delivery: SessionInbox.Delivery })
+  await using setup = await createAppFixture({
+    width: 100,
+    height: 36,
+    args: { sessionID: session.id },
+    config: { animations: false, experimental: { "new-designs": true } },
+    fetch: async (url, request) => {
+      const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
+      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+      if (url.pathname === "/api/session/active") return json({ data: { [session.id]: { type: "running" } } })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
+      if (url.pathname === "/api/agent")
+        return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+      if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })
+      if (url.pathname === "/api/model")
+        return json({
+          location,
+          data: [
+            {
+              id: "queue-model",
+              providerID: "demo",
+              name: "Queue model",
+              variants: [],
+              cost: [],
+              time: { released: 0 },
+            },
+          ],
+        })
+      if (url.pathname === "/api/experimental/flag") return json({ location, data: { queue_manager: true } })
+      if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: pending })
+      if (url.pathname === `/api/session/${session.id}/agent`) return new Response(null, { status: 204 })
+      if (url.pathname === `/api/session/${session.id}/prompt`) {
+        const input = Schema.decodeUnknownSync(Input)(await request.json())
+        const item: SessionInboxUser = {
+          id: input.id,
+          sessionID: session.id,
+          type: "user",
+          delivery: input.delivery,
+          payload: { text: input.text },
+          time: { created: 2 },
+          experimental: { revision: "pending" },
+        }
+        pending.push(item)
+        accepted.resolve(item)
+        return json({ data: item })
+      }
+      return undefined
+    },
+  })
+  await setup.ready
+  await setup.waitForFrame(
+    (frame) => frame.includes("Queue model") && setup.renderer.currentFocusedEditor instanceof TextareaRenderable,
+  )
+  await setup.mockInput.typeText("Keep this keyboard-queued task")
+  setup.mockInput.pressKey("x", { ctrl: true })
+  setup.mockInput.pressEnter()
+  const item = await accepted.promise
+  expect(item.delivery).toBe("queue")
+  await setup.waitForFrame(
+    () =>
+      setup.renderer.currentFocusedEditor instanceof TextareaRenderable &&
+      setup.renderer.currentFocusedEditor.plainText === "",
+  )
+  await setup.mockInput.typeText("/editqueue")
+  await setup.waitForFrame((frame) => frame.includes("/editqueue") && frame.includes("Manage queued prompts"))
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame(
+    (frame) => frame.includes("Queued prompts") && frame.includes("1. Keep this keyboard-queued task"),
+  )
+  expect(pending).toHaveLength(1)
+})
 
 test.each([
   { route: "home", command: "editqueue" },
@@ -58,11 +144,12 @@ test.each([
   await setup.mockInput.typeText(`/${command}`)
   await setup.waitForFrame((frame) => frame.includes(`/${command}`) && frame.includes("Manage queued prompts"))
   setup.mockInput.pressEnter()
-  await setup.waitForFrame(
+  const frame = await setup.waitForFrame(
     (frame) =>
       frame.includes("Queued prompts") &&
       frame.includes(route === "queued" ? "Find this queued task" : "No queued prompts"),
   )
+  if (route !== "queued") expect(frame).not.toContain("the Queue prompt shortcut")
   expect(writes).toEqual([])
 })
 

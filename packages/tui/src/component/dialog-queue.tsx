@@ -7,7 +7,7 @@ import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"
 import { useCursorStyle } from "../config"
 import type { ProjectedPrompt } from "../prompt/codec"
-import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
+import { DIALOG_LIST_INSET, DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
 import { errorMessage } from "../util/error"
 
@@ -22,10 +22,12 @@ type Draft = { prompts: QueuedPrompt[]; text: string; files: number[] }
 
 export function DialogQueueEmpty() {
   const theme = useTheme().surface("dialog")
+  const queueKey = Keymap.useShortcut("prompt.queue")
   return (
     <DialogLayout header={<DialogHeader title="Queued prompts" />}>
       <text fg={theme.text.muted} wrapMode="word">
-        No queued prompts yet. Queue a prompt while OpenCode is working, then return here to manage it.
+        No queued prompts yet. Use {queueKey() ?? "the Queue prompt shortcut"} while OpenCode is working to queue a
+        prompt, then return here to manage it.
       </text>
     </DialogLayout>
   )
@@ -38,9 +40,13 @@ export function DialogQueue(props: {
   onRefresh?: () => void
   onUndo?: (id: string) => void
   onSteer?: (id: string) => void
+  loading?: boolean
+  loadError?: string
+  steering?: number
 }) {
   const dialog = useDialog()
   const theme = useTheme().surface("dialog")
+  const queueKey = Keymap.useShortcut("prompt.queue")
   const [mode, setMode] = createSignal<"list" | "editor" | "attachments" | "delete">("list")
   const [draft, setDraft] = createSignal<Draft>({ prompts: [], text: "", files: [] })
   const [marked, setMarked] = createSignal<string[]>([])
@@ -143,53 +149,86 @@ export function DialogQueue(props: {
           onCancel={() => {
             if (!busy()) dialog.clear()
           }}
-          emptyView={<text fg={theme.text.muted}>No queued prompts. Work may already have been delivered.</text>}
+          emptyView={
+            <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET} gap={1}>
+              <text fg={props.loadError ? theme.text.feedback.error.base : theme.text.muted} wrapMode="word">
+                {props.loading
+                  ? "Loading queued prompts…"
+                  : props.loadError
+                    ? `Unable to load the queue: ${props.loadError}`
+                    : props.steering
+                      ? `No queued prompts. ${props.steering} pending steering message(s) will join the active work.`
+                      : "No queued prompts are pending. Prompts already delivered to the agent are in the conversation history."}
+              </text>
+              <text fg={theme.text.muted} wrapMode="word">
+                Enter steers instead. Use {queueKey() ?? "the Queue prompt shortcut"} to queue a prompt while OpenCode
+                is working. Queue delivery continues while this manager is open.
+              </text>
+            </box>
+          }
           footer={message()}
-          footerHints={[{ title: "edit", label: "enter", group: "primary" }]}
-          actions={[
-            {
-              command: "queued_prompt.mark",
-              title: "mark",
-              onTrigger: (option) =>
-                setMarked((ids) =>
-                  ids.includes(option.value) ? ids.filter((id) => id !== option.value) : [...ids, option.value],
-                ),
-            },
-            { command: "queued_prompt.up", title: "move up", onTrigger: (option) => move(option.value, "up") },
-            { command: "queued_prompt.down", title: "move down", onTrigger: (option) => move(option.value, "down") },
-            {
-              command: "queued_prompt.delete",
-              title: "delete",
-              onTrigger: (option) => {
-                const prompt = props.prompts.find((prompt) => prompt.id === option.value)
-                if (!prompt) return
-                setDraft({ prompts: [prompt], text: prompt.text, files: [] })
-                setError("")
-                setMode("delete")
-              },
-            },
-            { command: "queued_prompt.merge", title: "consolidate", selection: "none", onTrigger: merge },
-            ...(props.onUndo
+          footerWrap
+          footerHints={props.prompts.length ? [{ title: "edit", label: "enter", group: "primary" }] : []}
+          actions={
+            props.prompts.length
               ? [
                   {
-                    command: "queued_prompt.undo",
-                    title: "to composer",
-                    group: "secondary" as const,
-                    onTrigger: (option: { value: string }) => props.onUndo?.(option.value),
+                    command: "queued_prompt.mark",
+                    title: "mark",
+                    group: "secondary",
+                    onTrigger: (option) =>
+                      setMarked((ids) =>
+                        ids.includes(option.value) ? ids.filter((id) => id !== option.value) : [...ids, option.value],
+                      ),
                   },
-                ]
-              : []),
-            ...(props.onSteer
-              ? [
                   {
-                    command: "queued_prompt.steer",
-                    title: "steer",
-                    group: "secondary" as const,
-                    onTrigger: (option: { value: string }) => props.onSteer?.(option.value),
+                    command: "queued_prompt.up",
+                    title: "move up",
+                    group: "secondary",
+                    onTrigger: (option) => move(option.value, "up"),
                   },
+                  {
+                    command: "queued_prompt.down",
+                    title: "move down",
+                    group: "secondary",
+                    onTrigger: (option) => move(option.value, "down"),
+                  },
+                  {
+                    command: "queued_prompt.delete",
+                    title: "delete",
+                    group: "secondary",
+                    onTrigger: (option) => {
+                      const prompt = props.prompts.find((prompt) => prompt.id === option.value)
+                      if (!prompt) return
+                      setDraft({ prompts: [prompt], text: prompt.text, files: [] })
+                      setError("")
+                      setMode("delete")
+                    },
+                  },
+                  { command: "queued_prompt.merge", title: "consolidate", selection: "none", onTrigger: merge },
+                  ...(props.onUndo
+                    ? [
+                        {
+                          command: "queued_prompt.undo",
+                          title: "to composer",
+                          group: "secondary" as const,
+                          onTrigger: (option: { value: string }) => props.onUndo?.(option.value),
+                        },
+                      ]
+                    : []),
+                  ...(props.onSteer
+                    ? [
+                        {
+                          command: "queued_prompt.steer",
+                          title: "steer",
+                          group: "secondary" as const,
+                          onTrigger: (option: { value: string }) => props.onSteer?.(option.value),
+                        },
+                      ]
+                    : []),
                 ]
-              : []),
-          ]}
+              : []
+          }
         />
       </Match>
       <Match when={mode() === "delete"}>

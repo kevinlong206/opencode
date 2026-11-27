@@ -853,6 +853,20 @@ export function Session(props: {
         footerHints={[{ title: "steer", label: "enter", group: "primary" }]}
       />
     ))
+  const [queueLoading, setQueueLoading] = createSignal(false)
+  const [queueLoadError, setQueueLoadError] = createSignal("")
+  const refreshQueuedPrompts = () => {
+    setQueueLoading(true)
+    setQueueLoadError("")
+    data.session.pending.invalidate(sessionID)
+    return data.session.pending.sync(sessionID).then(
+      () => setQueueLoading(false),
+      (error) => {
+        setQueueLoading(false)
+        setQueueLoadError(errorMessage(error))
+      },
+    )
+  }
   const openQueuedPrompts = async () => {
     // The pending list can arrive before location flags on a cold connection. Do not briefly open the old
     // picker, where Enter steers instead of editing, while the feature capability is still unknown.
@@ -861,11 +875,13 @@ export function Session(props: {
       if (sessionDisposed || data.location.flags.list(location()) === undefined) return
     }
     if (!data.location.flag("queue_manager", location())) return openLegacyQueuedPrompts()
-    data.session.pending.invalidate(sessionID)
-    void data.session.pending.sync(sessionID).catch((error) => toast.error(error))
+    void refreshQueuedPrompts()
     dialog.replace(() => (
       <DialogQueue
         prompts={queuedPrompts()}
+        loading={queueLoading()}
+        loadError={queueLoadError()}
+        steering={pendingUsers().filter((item) => item.delivery === "steer").length}
         onSteer={(id) => {
           void mutatePending("steer", id).then((steered) => {
             if (steered) dialog.clear()
@@ -888,13 +904,11 @@ export function Session(props: {
             .catch((error) => toast.error(error))
         }}
         onRefresh={() => {
-          data.session.pending.invalidate(sessionID)
-          void data.session.pending.sync(sessionID).catch((error) => toast.error(error))
+          void refreshQueuedPrompts()
         }}
         onMutate={async (edit) => {
           await client.api.experimental.session.inbox.edit({ sessionID, payload: edit })
-          data.session.pending.invalidate(sessionID)
-          await data.session.pending.sync(sessionID).catch((error) => toast.error(error))
+          await refreshQueuedPrompts()
         }}
       />
     ))

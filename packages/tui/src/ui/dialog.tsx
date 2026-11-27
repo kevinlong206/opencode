@@ -270,6 +270,8 @@ export type DialogFooterActions = {
 
 export type DialogFooterProps = ParentProps<{
   actions?: DialogFooterActions
+  /** Wrap alternate actions as whole labels instead of squeezing them to fit a single row. */
+  wrap?: boolean
   /** Side padding in cells, e.g. DIALOG_INSET or DIALOG_LIST_INSET. Omit when the parent already pads. */
   inset?: number
 }>
@@ -314,12 +316,14 @@ export function DialogFooter(props: DialogFooterProps) {
         gap={narrow() || newDesigns() ? 0 : 2}
         columnGap={newDesigns() && !narrow() ? 1 : undefined}
         // Under new designs the primary group keeps its width and the secondary group wraps instead of overlapping.
-        flexWrap={newDesigns() ? "wrap" : undefined}
-        flexShrink={newDesigns() ? 1 : undefined}
-        minWidth={newDesigns() ? 0 : undefined}
+        flexWrap={newDesigns() || props.wrap ? "wrap" : undefined}
+        flexShrink={newDesigns() || props.wrap ? 1 : undefined}
+        minWidth={newDesigns() || props.wrap ? 0 : undefined}
       >
         {content()}
-        <For each={secondary()}>{(action) => <DialogFooterItem action={action} variant="secondary" />}</For>
+        <For each={secondary()}>
+          {(action) => <DialogFooterItem action={action} variant="secondary" wrap={props.wrap} />}
+        </For>
       </box>
       <box flexDirection="row" gap={newDesigns() ? 1 : 2} flexShrink={newDesigns() ? 0 : undefined}>
         <For each={primary()}>{(action) => <DialogFooterItem action={action} variant="primary" />}</For>
@@ -328,7 +332,7 @@ export function DialogFooter(props: DialogFooterProps) {
   )
 }
 
-function DialogFooterItem(props: { action: DialogFooterAction; variant: "primary" | "secondary" }) {
+function DialogFooterItem(props: { action: DialogFooterAction; variant: "primary" | "secondary"; wrap?: boolean }) {
   const theme = useTheme().surface("dialog")
   const newDesigns = useNewDesigns()
   const [hovered, setHovered] = createSignal(false)
@@ -353,7 +357,14 @@ function DialogFooterItem(props: { action: DialogFooterAction; variant: "primary
     </>
   )
   return (
-    <Show when={newDesigns()} fallback={<text onMouseUp={trigger}>{label(theme.text.muted)}</text>}>
+    <Show
+      when={newDesigns()}
+      fallback={
+        <text flexShrink={props.wrap ? 0 : undefined} onMouseUp={trigger}>
+          {label(theme.text.muted)}
+        </text>
+      }
+    >
       <box
         paddingLeft={1}
         paddingRight={1}

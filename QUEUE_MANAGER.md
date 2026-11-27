@@ -28,6 +28,8 @@ On Apple silicon the result is `packages/cli/dist/cli-darwin-arm64/bin/opencode`
 
 Queue prompts normally, then open **`/editqueue`**, **`/queue`**, **Manage queued prompts** in the command palette, or the existing **leader + q** shortcut.
 
+In the full TUI, the default **Queue prompt** shortcut is **Ctrl + X, then Enter** (leader + Enter). **Enter alone steers** the active work instead of queueing a separate follow-up. The manager shows pending queued prompts, not prompts already delivered into the conversation. Its empty state distinguishes loading, fetch failures, and pending steering input; it also displays the configured queue shortcut.
+
 The commands are available on the start screen and in sessions with an empty queue too; they show an empty-state explanation instead of disappearing.
 
 | In the list      | Action                                            |

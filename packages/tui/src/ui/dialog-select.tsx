@@ -34,6 +34,8 @@ export interface DialogSelectProps<T> {
   grow?: boolean
   placeholder?: string
   footer?: JSX.Element
+  /** Keep action labels intact and wrap them across rows in a crowded footer. */
+  footerWrap?: boolean
   emptyView?: JSX.Element
   noMatchView?: JSX.Element
   options: DialogSelectOption<T>[]
@@ -730,6 +732,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
         props.footer || visibleActions().length > 0
           ? {
               inset: DIALOG_LIST_INSET - DIALOG_INSET,
+              wrap: props.footerWrap,
               actions: {
                 secondary: footerGroup((item) => item.group === "secondary"),
                 primary: footerGroup((item) => item.group === "primary"),
@@ -744,6 +747,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
         <Show when={props.footer || visibleActions().length} fallback={<box flexShrink={0} />}>
           <DialogFooter
             inset={DIALOG_LIST_INSET - DIALOG_INSET}
+            wrap={props.footerWrap}
             actions={{
               secondary: footerGroup((item) => item.side !== "right"),
               primary: footerGroup((item) => item.side === "right"),

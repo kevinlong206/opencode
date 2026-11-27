@@ -30,15 +30,32 @@ const prompts: QueuedPrompt[] = [
   { id: "msg_third", text: "Third prompt", revision: "third-revision", payload: { text: "Third prompt" } },
 ]
 
-async function fixture(root: string, width = 100, fail = false) {
+async function fixture(
+  root: string,
+  width = 100,
+  fail = false,
+  options: {
+    newDesigns?: boolean
+    fullActions?: boolean
+    initial?: QueuedPrompt[]
+    loading?: boolean
+    loadError?: string
+    steering?: number
+  } = {},
+) {
   const mutations: SessionInbox.QueueEdit[] = []
-  const [items, update] = createSignal(prompts)
+  const [items, update] = createSignal(options.initial ?? prompts)
   function Open() {
     const dialog = useDialog()
     onMount(() =>
       dialog.replace(() => (
         <DialogQueue
           prompts={items()}
+          loading={options.loading}
+          loadError={options.loadError}
+          steering={options.steering}
+          onUndo={options.fullActions ? () => {} : undefined}
+          onSteer={options.fullActions ? () => {} : undefined}
           onMutate={async (edit) => {
             mutations.push(edit)
             if (fail) throw new Error("Prompt already delivered; draft was not saved")
@@ -51,7 +68,9 @@ async function fixture(root: string, width = 100, fail = false) {
   const app = await testRender(
     () => (
       <TestTuiContexts directory={root} paths={{ home: root, state: path.join(root, "state"), worktree: root }}>
-        <ConfigProvider config={createTuiResolvedConfig()}>
+        <ConfigProvider
+          config={createTuiResolvedConfig({ experimental: { "new-designs": options.newDesigns ?? false } })}
+        >
           <Keymap.Provider>
             <ThemeProvider mode="dark" source={emptyThemeSource}>
               <ToastProvider>
@@ -67,9 +86,57 @@ async function fixture(root: string, width = 100, fail = false) {
     { width, height: 36, kittyKeyboard: true },
   )
   app.renderer.start()
-  await app.waitForFrame((frame) => frame.includes("First prompt"))
+  await app.waitForFrame((frame) => frame.includes("Queued prompts"))
   return { app, mutations, update }
 }
+
+test.each([
+  { width: 100, newDesigns: true },
+  { width: 44, newDesigns: true },
+  { width: 100, newDesigns: false },
+  { width: 44, newDesigns: false },
+])("all queue actions remain horizontal and visible (%j)", async (options) => {
+  await using tmp = await tmpdir()
+  const setup = await fixture(tmp.path, options.width, false, { ...options, fullActions: true })
+  try {
+    const frame = setup.app.captureCharFrame()
+    for (const label of ["mark", "move up", "move down", "delete", "consolidate", "to composer", "steer", "edit"])
+      expect(frame).toContain(label)
+    expect(frame.split("\n").some((line) => /^\s*[a-z]\s*$/.test(line))).toBe(false)
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test.each([true, false])("an empty queue has no unusable action footer with new-designs=%s", async (newDesigns) => {
+  await using tmp = await tmpdir()
+  const setup = await fixture(tmp.path, 100, false, { newDesigns, fullActions: true, initial: [] })
+  try {
+    const frame = setup.app.captureCharFrame()
+    expect(frame).toContain("No queued prompts are pending")
+    expect(frame).toContain("Enter steers instead")
+    expect(frame).not.toContain("consolidate")
+    expect(frame).not.toContain("move up")
+    expect(frame).not.toContain("to composer")
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test.each([
+  { loading: true, expected: "Loading queued prompts" },
+  { loadError: "offline", expected: "Unable to load the queue: offline" },
+  { steering: 2, expected: "2 pending steering message(s)" },
+])("loading, errors, and steering input are distinct from an empty queue (%j)", async (options) => {
+  await using tmp = await tmpdir()
+  const setup = await fixture(tmp.path, 100, false, { ...options, initial: [], newDesigns: true })
+  try {
+    expect(setup.app.captureCharFrame()).toContain(options.expected)
+    expect(setup.app.captureCharFrame()).not.toContain("No queued prompts are pending")
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
 
 test.each([100, 44])(
   "queue manager renders a native numbered list at width %s and preserves IDs when moving",
