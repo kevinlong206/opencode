@@ -20,6 +20,17 @@ export type QueuedPrompt = {
 
 type Draft = { prompts: QueuedPrompt[]; text: string; files: number[] }
 
+export function DialogQueueEmpty() {
+  const theme = useTheme().surface("dialog")
+  return (
+    <DialogLayout header={<DialogHeader title="Queued prompts" />}>
+      <text fg={theme.text.muted} wrapMode="word">
+        No queued prompts yet. Queue a prompt while OpenCode is working, then return here to manage it.
+      </text>
+    </DialogLayout>
+  )
+}
+
 /** All editing is local until an explicit save. The host checks revisions against delivery in one transaction. */
 export function DialogQueue(props: {
   prompts: readonly QueuedPrompt[]

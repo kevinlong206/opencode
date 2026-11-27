@@ -1469,7 +1469,6 @@ export function Session(props: {
       id: "session.queued_prompts",
       slash: { name: "editqueue", aliases: ["queue"] },
       group: "Prompt",
-      enabled: queuedPrompts().length > 0,
       run: openQueuedPrompts,
     },
     {

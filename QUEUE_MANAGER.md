@@ -28,6 +28,8 @@ On Apple silicon the result is `packages/cli/dist/cli-darwin-arm64/bin/opencode`
 
 Queue prompts normally, then open **`/editqueue`**, **`/queue`**, **Manage queued prompts** in the command palette, or the existing **leader + q** shortcut.
 
+The commands are available on the start screen and in sessions with an empty queue too; they show an empty-state explanation instead of disappearing.
+
 | In the list      | Action                                            |
 | ---------------- | ------------------------------------------------- |
 | Up / Down        | Select a prompt                                   |

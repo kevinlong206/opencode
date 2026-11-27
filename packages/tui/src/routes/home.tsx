@@ -15,6 +15,9 @@ import { useTheme } from "../context/theme"
 import { useUpdateNotification } from "../context/update-notification"
 import { useExit } from "../context/exit"
 import { FadeInText } from "../component/fade-in-text"
+import { DialogQueueEmpty } from "../component/dialog-queue"
+import { Keymap } from "../context/keymap"
+import { useDialog } from "../ui/dialog"
 
 let once = false
 const placeholder = {
@@ -31,12 +34,27 @@ export function Home() {
   const editor = useEditorContext()
   const data = useData()
   const location = useLocation()
+  const dialog = useDialog()
   const dimensions = useTerminalDimensions()
   const [logoWidth, setLogoWidth] = createSignal(0)
   // Global MCP elicitations can arrive without a session route, so keep them reachable from Home.
   const currentLocation = () => route.location ?? data.location.default()
   const forms = createMemo(() => data.session.form.list("global", currentLocation()) ?? [])
   let sent = false
+
+  Keymap.createLayer(() => ({
+    mode: "global",
+    commands: [
+      {
+        id: "session.queued_prompts",
+        title: "Manage queued prompts",
+        group: "Prompt",
+        palette: true,
+        slash: { name: "editqueue", aliases: ["queue"] },
+        run: () => dialog.replace(() => <DialogQueueEmpty />),
+      },
+    ],
+  }))
 
   // Track only the route location and (when absent) the default location; location.set
   // reads other signals internally and tracking them would re-assert the route location
