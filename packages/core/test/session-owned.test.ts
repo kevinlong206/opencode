@@ -1067,7 +1067,9 @@ describe("SessionInbox command contracts", () => {
       expect(yield* admission.cancel({ id: pending.id, sessionID }).pipe(Effect.catchDefect(Effect.succeed))).toBe(
         defect,
       )
-      expect(yield* SessionInbox.list(fixture.db, sessionID)).toEqual([pending])
+      expect(yield* SessionInbox.list(fixture.db, sessionID)).toEqual([
+        { ...pending, experimental: { revision: expect.any(String) } },
+      ])
     }),
   )
 })

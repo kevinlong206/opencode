@@ -1077,6 +1077,9 @@ const layer = Layer.effectDiscard(
         delivery: event.data.delivery,
       }),
     )
+    yield* bus.project(SessionEvent.InboxEdited, (event) =>
+      SessionInbox.projectEdited(db, event.data.sessionID, event.data.edit),
+    )
     yield* bus.project(SessionEvent.Execution.Started, (event) =>
       setSession(db, event.data.sessionID, {
         time_busy: event.created,

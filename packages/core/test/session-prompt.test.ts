@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import type { FileSystem } from "@opencode/core/filesystem"
-import { DateTime, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { DateTime, Effect, Exit, Fiber, Layer, Schema, Stream } from "effect"
 import path from "path"
 import { pathToFileURL } from "url"
 import { eq } from "drizzle-orm"
@@ -175,6 +175,11 @@ const setup = Effect.gen(function* () {
 })
 
 const admitted = (id: SessionMessage.ID) => Database.Service.use(({ db }) => SessionInbox.find(db, id))
+const queueRefs = (items: readonly Pick<SessionInbox.Info, "id" | "experimental">[]) =>
+  items.map((item) => {
+    if (!item.experimental?.revision) throw new Error("Missing inbox revision")
+    return { id: item.id, revision: item.experimental.revision }
+  })
 const admittedCount = Database.Service.use(({ db }) =>
   db
     .select()
@@ -1415,6 +1420,221 @@ describe("Session.prompt", () => {
 })
 
 describe("Session.inbox", () => {
+  it.effect("edits queued text and keeps attachment bytes, metadata, and the original ID without interrupting", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      interruptCalls.length = 0
+      wakeCalls.length = 0
+      const prompt = yield* session.prompt({
+        sessionID,
+        text: "Original\n\npasted context",
+        metadata: { source: "user" },
+        delivery: "queue",
+        resume: false,
+        files: [{ uri: `data:image/png;base64,${pngBase64}`, name: "shot.png" }],
+      })
+      const refs = queueRefs(yield* session.inbox(sessionID))
+      yield* inbox.edit(sessionID, { type: "edit", sources: refs, text: "Edited\n\npasted context" })
+      expect(yield* session.inbox(sessionID)).toMatchObject([
+        {
+          id: prompt.id,
+          payload: {
+            text: "Edited\n\npasted context",
+            metadata: { source: "user" },
+            files: [{ data: pngBase64, name: "shot.png" }],
+          },
+        },
+      ])
+      expect(interruptCalls).toEqual([])
+      expect(wakeCalls).toEqual([])
+      expect(
+        yield* inbox.edit(sessionID, { type: "edit", sources: refs, text: "Stale" }).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "SessionInbox.EditConflict" })
+      expect(yield* eventCount(Bus.versionedType(SessionEvent.InboxEdited.type, 1))).toBe(1)
+    }),
+  )
+
+  it.effect("reorders delivery atomically and rejects stale revisions after a move", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      const bus = yield* Bus.Service
+      const database = yield* Database.Service
+      yield* session.prompt({ sessionID, text: "First", delivery: "queue", resume: false })
+      yield* session.prompt({ sessionID, text: "Second", delivery: "queue", resume: false })
+      const refs = queueRefs(yield* session.inbox(sessionID))
+      yield* inbox.edit(sessionID, { type: "down", sources: refs.slice(0, 1) })
+      expect((yield* session.inbox(sessionID)).map((item) => item.id)).toEqual([refs[1]?.id, refs[0]?.id])
+      expect(
+        yield* inbox.edit(sessionID, { type: "delete", sources: refs.slice(0, 1) }).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "SessionInbox.EditConflict" })
+      yield* inbox.promote(sessionID, "input")
+      expect(yield* session.messages({ sessionID })).toMatchObject([{ text: "Second" }])
+      yield* SessionInbox.promote(database.db, bus, sessionID, "input")
+      expect(yield* session.messages({ sessionID, order: "asc" })).toMatchObject([
+        { text: "Second" },
+        { text: "First" },
+      ])
+    }),
+  )
+
+  it.effect(
+    "consolidates blob-backed prompts without dropping attachments, and releases only explicitly removed files",
+    () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* Session.Service
+        const inbox = yield* SessionInbox.Service
+        const database = yield* Database.Service
+        yield* database.db
+          .update(SessionTable)
+          .set({ directory: mediaDirectory })
+          .where(eq(SessionTable.id, sessionID))
+          .pipe(Effect.orDie)
+        const first = yield* session.prompt({
+          sessionID,
+          text: "Inspect",
+          delivery: "queue",
+          resume: false,
+          files: [{ uri: `data:image/png;base64,${pngBase64}`, name: "first.png" }],
+        })
+        yield* session.prompt({
+          sessionID,
+          text: "Compare",
+          delivery: "queue",
+          resume: false,
+          files: [{ uri: `data:image/png;base64,${pngBase64}`, name: "second.png" }],
+        })
+        const original = yield* SessionInbox.listWithRefs(database.db, sessionID)
+        expect(queueRefs(original)).toEqual(queueRefs(yield* session.inbox(sessionID)))
+        yield* inbox.edit(sessionID, { type: "merge", sources: queueRefs(original), text: "Inspect\n\nCompare" })
+        const merged = yield* session.inbox(sessionID)
+        expect(merged).toMatchObject([
+          {
+            id: first.id,
+            payload: {
+              text: "Inspect\n\nCompare",
+              files: [
+                { name: "first.png", data: pngBase64 },
+                { name: "second.png", data: pngBase64 },
+              ],
+            },
+          },
+        ])
+        expect(yield* database.db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toMatchObject([
+          { message_id: first.id },
+        ])
+        yield* inbox.edit(sessionID, { type: "edit", sources: queueRefs(merged), text: "Inspect", files: [1] })
+        const retained = yield* session.inbox(sessionID)
+        expect(retained).toMatchObject([{ payload: { files: [{ name: "second.png", data: pngBase64 }] } }])
+        yield* inbox.edit(sessionID, { type: "edit", sources: queueRefs(retained), text: "Text only", files: [] })
+        expect(yield* database.db.select().from(BlobTable).all().pipe(Effect.orDie)).toEqual([])
+        expect(yield* database.db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([])
+      }),
+  )
+
+  it.effect(
+    "rejects nonadjacent consolidation, invalid attachments, duplicate sources, and metadata loss with no partial changes",
+    () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* Session.Service
+        const inbox = yield* SessionInbox.Service
+        yield* session.prompt({ sessionID, text: "One", delivery: "queue", resume: false, metadata: { a: 1 } })
+        yield* session.prompt({ sessionID, text: "Two", delivery: "queue", resume: false, metadata: { a: 2 } })
+        yield* session.prompt({ sessionID, text: "Three", delivery: "queue", resume: false })
+        const original = yield* session.inbox(sessionID)
+        const refs = queueRefs(original)
+        const invalid: SessionInbox.QueueEdit[] = [
+          { type: "merge", sources: [refs[0], refs[2]], text: "Combined" },
+          { type: "merge", sources: refs.slice(0, 2), text: "Combined" },
+          { type: "merge", sources: [refs[0], refs[0]], text: "Combined" },
+          { type: "edit", sources: refs.slice(0, 1), text: "Edit", files: [99] },
+          { type: "edit", sources: refs.slice(0, 1), text: "" },
+          { type: "up", sources: refs.slice(0, 1) },
+        ]
+        for (const edit of invalid) {
+          expect(yield* inbox.edit(sessionID, edit).pipe(Effect.flip)).toMatchObject({
+            _tag: "SessionInbox.EditConflict",
+          })
+          expect(yield* session.inbox(sessionID)).toEqual(original)
+        }
+        expect(yield* eventCount(Bus.versionedType(SessionEvent.InboxEdited.type, 1))).toBe(0)
+      }),
+  )
+
+  it.effect("never moves or consolidates across queued synthetic or control work", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      yield* session.prompt({ sessionID, text: "One", delivery: "queue", resume: false })
+      yield* session.synthetic({ sessionID, text: "Background result", delivery: "queue", resume: false })
+      yield* session.prompt({ sessionID, text: "Two", delivery: "queue", resume: false })
+      const original = yield* session.inbox(sessionID)
+      const refs = queueRefs(original.filter((item) => item.type === "user"))
+      expect(yield* inbox.edit(sessionID, { type: "down", sources: refs.slice(0, 1) }).pipe(Effect.flip)).toMatchObject(
+        { _tag: "SessionInbox.EditConflict" },
+      )
+      expect(
+        yield* inbox.edit(sessionID, { type: "merge", sources: refs, text: "Both" }).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "SessionInbox.EditConflict" })
+      expect(yield* session.inbox(sessionID)).toEqual(original)
+    }),
+  )
+
+  it.effect(
+    "serializes a consolidation racing delivery: either the merge wins or it leaves the remaining prompt untouched",
+    () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* Session.Service
+        const inbox = yield* SessionInbox.Service
+        yield* session.prompt({ sessionID, text: "One", delivery: "queue", resume: false })
+        yield* session.prompt({ sessionID, text: "Two", delivery: "queue", resume: false })
+        const refs = queueRefs(yield* session.inbox(sessionID))
+        const [edit] = yield* Effect.all(
+          [
+            inbox.edit(sessionID, { type: "merge", sources: refs, text: "Both" }).pipe(Effect.exit),
+            inbox.promote(sessionID, "input"),
+          ],
+          { concurrency: "unbounded" },
+        )
+        if (Exit.isSuccess(edit)) {
+          expect(yield* session.inbox(sessionID)).toEqual([])
+          expect(yield* session.messages({ sessionID })).toMatchObject([{ text: "Both" }])
+          return
+        }
+        expect(yield* session.inbox(sessionID)).toMatchObject([{ payload: { text: "Two" } }])
+        expect(yield* session.messages({ sessionID })).toMatchObject([{ text: "One" }])
+      }),
+  )
+
+  it.effect("rejects edits after delivery or promotion to steer and deletes pending prompts atomically", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      const first = yield* session.prompt({ sessionID, text: "First", delivery: "queue", resume: false })
+      const refs = queueRefs(yield* session.inbox(sessionID))
+      yield* session.steerInbox({ sessionID, inboxID: first.id })
+      expect(
+        yield* inbox.edit(sessionID, { type: "edit", sources: refs, text: "Stale" }).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "SessionInbox.EditConflict" })
+      yield* inbox.promote(sessionID, "input")
+      expect(yield* inbox.edit(sessionID, { type: "delete", sources: refs }).pipe(Effect.flip)).toMatchObject({
+        _tag: "SessionInbox.EditConflict",
+      })
+      yield* session.prompt({ sessionID, text: "Delete me", delivery: "queue", resume: false })
+      yield* inbox.edit(sessionID, { type: "delete", sources: queueRefs(yield* session.inbox(sessionID)) })
+      expect(yield* session.inbox(sessionID)).toEqual([])
+      expect(yield* session.messages({ sessionID })).toMatchObject([{ text: "First" }])
+    }),
+  )
+
   it.effect("fails for an unknown session", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service

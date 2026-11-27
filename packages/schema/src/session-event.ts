@@ -241,6 +241,13 @@ export const InboxDeliveryChanged = Event.durable({
 })
 export type InboxDeliveryChanged = typeof InboxDeliveryChanged.Type
 
+export const InboxEdited = Event.durable({
+  type: "session.inbox.edited",
+  ...options,
+  schema: { ...Base, edit: SessionInbox.QueueEdit },
+})
+export type InboxEdited = typeof InboxEdited.Type
+
 export namespace Execution {
   export const Started = Event.durable({ type: "session.execution.started", ...options, schema: Base })
   export type Started = typeof Started.Type
@@ -680,6 +687,7 @@ export const Definitions = Event.inventory(
   InboxEnqueued,
   InboxCancelled,
   InboxDeliveryChanged,
+  InboxEdited,
   Execution.Started,
   Execution.Succeeded,
   Execution.Failed,

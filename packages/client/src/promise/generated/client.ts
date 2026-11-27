@@ -95,6 +95,8 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionInboxEditInput,
+  ExperimentalSessionInboxEditOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -1163,6 +1165,20 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        inbox: {
+          edit: (input: ExperimentalSessionInboxEditInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalSessionInboxEditOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/inbox/edit`,
+                body: input["payload"],
+                successStatus: 204,
+                declaredStatuses: [400, 401, 404, 409, 503],
+                empty: true,
+              },
+              requestOptions,
+            ),
+        },
         instructions: {
           entry: {
             list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>

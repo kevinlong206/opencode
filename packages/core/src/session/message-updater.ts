@@ -145,6 +145,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
       "session.inbox.enqueued": () => Effect.void,
       "session.inbox.cancelled": () => Effect.void,
       "session.inbox.delivery.changed": () => Effect.void,
+      "session.inbox.edited": () => Effect.void,
       "session.execution.started": () => Effect.void,
       "session.execution.succeeded": () => idle("succeeded"),
       "session.execution.failed": (event) => idle("failed", event.data.error),

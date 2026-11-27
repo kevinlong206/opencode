@@ -639,6 +639,21 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.post("session.inbox.edit", "/api/experimental/session/:sessionID/inbox/edit", {
+        params: { sessionID: Session.ID },
+        payload: SessionInbox.QueueEdit,
+        success: HttpApiSchema.NoContent,
+        error: [ConflictError, SessionNotFoundError, ServiceUnavailableError, LocationNotFoundError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.inbox.edit",
+          summary: "Edit queued prompts",
+          description:
+            "Atomically edit, delete, move, or consolidate pending user prompts. Revisions reject stale edits; consolidation preserves attachments and requires adjacent prompts with matching metadata. Never interrupts execution. Requires queue_manager. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.patch("session.inbox.update", "/api/session/:sessionID/inbox/:inboxID", {
         params: { sessionID: Session.ID, inboxID: SessionMessage.ID },
         payload: Schema.Struct({ delivery: SessionInbox.Delivery }),

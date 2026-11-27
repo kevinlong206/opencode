@@ -1,6 +1,7 @@
 export * as SessionInbox from "./inbox.js"
 
 import { and, asc, eq, or } from "drizzle-orm"
+import { createHash } from "node:crypto"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
@@ -14,6 +15,7 @@ import {
   MediaUserPayload,
   Move,
   MovePayload,
+  QueueEdit,
   Synthetic,
   SyntheticPayload,
   User,
@@ -43,6 +45,7 @@ export {
   MediaUserPayload,
   Move,
   MovePayload,
+  QueueEdit,
   Synthetic,
   SyntheticPayload,
   User,
@@ -72,6 +75,15 @@ export class LifecycleConflict extends Schema.TaggedError<LifecycleConflict>()("
   id: SessionMessage.ID,
 }) {}
 
+export class EditConflict extends Schema.TaggedError<EditConflict>()("SessionInbox.EditConflict", {
+  message: Schema.String,
+}) {}
+
+const revision = (row: typeof SessionInboxTable.$inferSelect) =>
+  createHash("sha256")
+    .update(JSON.stringify([row.payload, row.delivery, row.enqueued_seq]))
+    .digest("hex")
+
 function matches<Type extends Item["type"]>(
   stored: Info,
   request: PendingRef & { readonly type: Type },
@@ -79,11 +91,12 @@ function matches<Type extends Item["type"]>(
   return stored.sessionID === request.sessionID && stored.type === request.type
 }
 
-const fromRow = (row: typeof SessionInboxTable.$inferSelect): Info => {
+const fromRow = (row: typeof SessionInboxTable.$inferSelect, version?: string): Info => {
   const base = {
     id: row.id,
     sessionID: row.session_id,
     time: { created: DateTime.makeUnsafe(row.time_created) },
+    ...(version ? { experimental: { revision: version } } : {}),
   }
   if (row.type === "compaction")
     return Compaction.make({
@@ -288,6 +301,16 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     ),
   )
 
+  const edit = Effect.fn("SessionInbox.edit")((sessionID: SessionSchema.ID, edit: QueueEdit) =>
+    serialized(
+      sessionID,
+      bus.publish(SessionEvent.InboxEdited, { sessionID, edit }).pipe(
+        Effect.asVoid,
+        Effect.catchDefect((error) => (error instanceof EditConflict ? Effect.fail(error) : Effect.die(error))),
+      ),
+    ),
+  )
+
   /**
    * Promotes pending input into visible messages and returns the promoted count,
    * or undefined when the runner must first handle a pending control.
@@ -308,6 +331,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     cancel,
     steer,
     queue,
+    edit,
   }
 })
 
@@ -453,7 +477,10 @@ const listRows = (db: DatabaseService, sessionID: SessionSchema.ID) =>
     .pipe(Effect.orDie)
 
 export const list = Effect.fn("SessionInbox.list")(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
-  return (yield* SessionBlob.hydrateInbox(db, yield* listRows(db, sessionID))).map(fromRow)
+  const rows = yield* listRows(db, sessionID)
+  return (yield* SessionBlob.hydrateInbox(db, rows)).map((row, index) =>
+    fromRow(row, row.type === "user" && row.delivery === "queue" ? revision(rows[index]) : undefined),
+  )
 })
 
 /** {@link list} for clients that fetch media themselves: files stored in `blob` stay `media:` refs. */
@@ -461,8 +488,9 @@ export const listWithRefs = Effect.fn("SessionInbox.listWithRefs")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
 ) {
-  const kept = yield* SessionBlob.keepInboxRefs(db, yield* listRows(db, sessionID))
-  return kept.rows.map((row): MediaInfo => {
+  const rows = yield* listRows(db, sessionID)
+  const kept = yield* SessionBlob.keepInboxRefs(db, rows)
+  return kept.rows.map((row, index): MediaInfo => {
     if (row.type !== "user") return fromRow(row)
     const payload = decodeMediaUser(row.payload)
     return MediaUser.make({
@@ -472,8 +500,100 @@ export const listWithRefs = Effect.fn("SessionInbox.listWithRefs")(function* (
       type: "user",
       payload: payload.files ? { ...payload, files: SessionBlob.describe(payload.files, kept.meta) } : payload,
       delivery: row.delivery,
+      experimental: row.delivery === "queue" ? { revision: revision(rows[index]) } : undefined,
     })
   })
+})
+
+/** Runs in the event transaction: delivery, edits, blob refs, and ordering change together or not at all. */
+export const projectEdited = Effect.fn("SessionInbox.projectEdited")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  edit: QueueEdit,
+) {
+  const rows = yield* listRows(db, sessionID)
+  const sources = edit.sources.map((source) => rows.find((row) => row.id === source.id))
+  const conflict = (message: string) => Effect.die(new EditConflict({ message }))
+  if (
+    sources.length === 0 ||
+    new Set(edit.sources.map((source) => source.id)).size !== sources.length ||
+    sources.some(
+      (row, index) =>
+        !row || row.type !== "user" || row.delivery !== "queue" || revision(row) !== edit.sources[index].revision,
+    )
+  )
+    return yield* conflict("A selected prompt changed or was already delivered. Refresh the queue and try again.")
+  const selected = sources.filter((row) => row !== undefined)
+  const first = selected[0]
+  if (!first) return yield* conflict("Select a queued prompt.")
+  if (edit.type !== "merge" && selected.length !== 1) return yield* conflict("Select exactly one prompt.")
+
+  const queued = rows.filter((row) => row.delivery === "queue")
+  const start = queued.findIndex((row) => row.id === first.id)
+  if (edit.type === "up" || edit.type === "down") {
+    const neighbor = queued[start + (edit.type === "up" ? -1 : 1)]
+    if (!neighbor || neighbor.type !== "user")
+      return yield* conflict("Cannot move across a queue boundary or control item.")
+    // The per-session sequence is unique and starts at zero; park one row below zero while swapping.
+    yield* db
+      .update(SessionInboxTable)
+      .set({ enqueued_seq: -first.enqueued_seq - 1 })
+      .where(eq(SessionInboxTable.id, first.id))
+      .run()
+      .pipe(Effect.orDie)
+    yield* db
+      .update(SessionInboxTable)
+      .set({ enqueued_seq: first.enqueued_seq })
+      .where(eq(SessionInboxTable.id, neighbor.id))
+      .run()
+      .pipe(Effect.orDie)
+    yield* db
+      .update(SessionInboxTable)
+      .set({ enqueued_seq: neighbor.enqueued_seq })
+      .where(eq(SessionInboxTable.id, first.id))
+      .run()
+      .pipe(Effect.orDie)
+    return
+  }
+  if (edit.type === "delete") {
+    yield* projectCancelled(db, { sessionID, id: first.id })
+    return
+  }
+  if (
+    edit.type === "merge" &&
+    (selected.length < 2 || selected.some((row, index) => queued[start + index]?.id !== row.id))
+  )
+    return yield* conflict("Only adjacent queued prompts can be consolidated, in queue order.")
+
+  const payloads = selected.map((row) => decodeStoredUser(row.payload))
+  const original = payloads[0]
+  if (!original) return yield* conflict("Select a queued prompt.")
+  if (
+    edit.type === "merge" &&
+    payloads.some((payload) => JSON.stringify(payload.metadata) !== JSON.stringify(original.metadata))
+  )
+    return yield* conflict("These prompts have different metadata and cannot be consolidated without losing context.")
+  const files = payloads.flatMap((payload) => payload.files ?? [])
+  if (
+    edit.type === "edit" &&
+    edit.files &&
+    (new Set(edit.files).size !== edit.files.length || edit.files.some((index) => index >= files.length))
+  )
+    return yield* conflict("An attachment changed. Refresh the queue and try again.")
+  const retained = edit.type === "edit" && edit.files ? edit.files.map((index) => files[index]) : files
+  if (!edit.text.trim() && retained.length === 0) return yield* conflict("A prompt must contain text or an attachment.")
+  const payload = encodeStoredUser({
+    ...original,
+    text: edit.text,
+    // Text offsets no longer describe the edited text; the actual attachments remain intact.
+    files: retained.map((file) => ({ ...file, mention: undefined })),
+    agents: payloads.flatMap((payload) => payload.agents ?? []).map((agent) => ({ ...agent, mention: undefined })),
+    skills: payloads.flatMap((payload) => payload.skills ?? []).map((skill) => ({ ...skill, mention: undefined })),
+  })
+  yield* db.update(SessionInboxTable).set({ payload }).where(eq(SessionInboxTable.id, first.id)).pipe(Effect.orDie)
+  // Retain merged blobs under the survivor before removing any original reference.
+  yield* SessionBlob.syncRefs(db, { sessionID, messageID: first.id, seq: first.enqueued_seq }, payload)
+  yield* Effect.forEach(selected.slice(1), (row) => projectCancelled(db, { sessionID, id: row.id }), { discard: true })
 })
 
 export const moveIDs = Effect.fn("SessionInbox.moveIDs")(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
@@ -570,12 +690,7 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
   return rows.length
 })
 
-const promoteUnlocked = (
-  db: DatabaseService,
-  bus: Bus.Interface,
-  sessionID: SessionSchema.ID,
-  scope: Promotable,
-) =>
+const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: SessionSchema.ID, scope: Promotable) =>
   Effect.gen(function* () {
     const steers = yield* pendingSteers(db, sessionID)
     if (steers.length > 0 || scope === "steer") {

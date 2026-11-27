@@ -101,6 +101,8 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionInboxEditInput,
+  ExperimentalSessionInboxEditOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -881,6 +883,16 @@ const EndpointExperimentalSessionWait = (raw: RawClient["server.session"]) => (i
     raw["session.wait"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
+type ExperimentalSessionInboxEditRequest = Parameters<RawClient["server.session"]["session.inbox.edit"]>[0]
+const EndpointExperimentalSessionInboxEdit =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionInboxEditInput) =>
+    preserveEffect<ExperimentalSessionInboxEditOutput>()(
+      raw["session.inbox.edit"]({
+        params: { sessionID: input["sessionID"] },
+        payload: input["payload"],
+      } as ExperimentalSessionInboxEditRequest).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
@@ -926,6 +938,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
+  inbox: { edit: EndpointExperimentalSessionInboxEdit(raw) },
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),

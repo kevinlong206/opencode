@@ -83,10 +83,12 @@ test("exposes every standard HTTP API group", () => {
     "export",
     "skill",
     "wait",
+    "inbox",
     "instructions",
     "log",
   ])
   expect(Object.keys(client.experimental.voice)).toEqual(["models", "session"])
+  expect(Object.keys(client.experimental.session.inbox)).toEqual(["edit"])
   expect(Object.keys(client.experimental.usage)).toEqual(["limits"])
   expect(Object.keys(client.experimental.mcp)).toEqual(["add", "remove", "connect", "disconnect", "client"])
   expect(Object.keys(client.experimental.integration.wellknown)).toEqual(["add"])

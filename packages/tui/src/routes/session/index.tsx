@@ -87,6 +87,7 @@ import { usePromptRef } from "../../context/prompt"
 import { usePromptRestore } from "../../prompt/restore"
 import { appendToSessionPrompt } from "../../component/prompt/draft-stash"
 import type { ProjectedPrompt } from "../../prompt/codec"
+import { DialogQueue } from "../../component/dialog-queue"
 import { deduplicateVisibleImages } from "../../prompt/attachment"
 import { useEpilogue } from "../../context/epilogue"
 import { normalizePath } from "../../util/path"
@@ -227,7 +228,9 @@ export function Session(props: {
   const pendingDeliveries = createMemo(() => new Map(pendingUsers().map((item) => [item.id, item.delivery])))
   const queuedPrompts = createMemo(() =>
     pendingUsers().flatMap((item) =>
-      item.delivery === "queue" ? [{ id: item.id, text: item.payload.text, payload: item.payload }] : [],
+      item.delivery === "queue"
+        ? [{ id: item.id, text: item.payload.text, payload: item.payload, revision: item.experimental?.revision }]
+        : [],
     ),
   )
   const openingTab = () => busyTab(busyCounts({ data, sessionID: route.sessionID, location: location() }))
@@ -793,7 +796,7 @@ export function Session(props: {
       if (!(await requestPending("cancel", inboxID, failureLabel))) return
       return { composer: appendToSessionPrompt(sessionID, restored, renderer.widthMethod) }
     })
-  const openQueuedPrompts = () =>
+  const openLegacyQueuedPrompts = () =>
     dialog.replace(() => (
       <DialogSelect
         title="Queued prompts"
@@ -850,6 +853,52 @@ export function Session(props: {
         footerHints={[{ title: "steer", label: "enter", group: "primary" }]}
       />
     ))
+  const openQueuedPrompts = async () => {
+    // The pending list can arrive before location flags on a cold connection. Do not briefly open the old
+    // picker, where Enter steers instead of editing, while the feature capability is still unknown.
+    if (data.location.flags.list(location()) === undefined) {
+      await data.location.flags.sync(location()).catch((error) => toast.error(error))
+      if (sessionDisposed || data.location.flags.list(location()) === undefined) return
+    }
+    if (!data.location.flag("queue_manager", location())) return openLegacyQueuedPrompts()
+    data.session.pending.invalidate(sessionID)
+    void data.session.pending.sync(sessionID).catch((error) => toast.error(error))
+    dialog.replace(() => (
+      <DialogQueue
+        prompts={queuedPrompts()}
+        onSteer={(id) => {
+          void mutatePending("steer", id).then((steered) => {
+            if (steered) dialog.clear()
+          })
+        }}
+        onUndo={(id) => {
+          const target = prompt()
+          const queued = queuedPrompts().find((item) => item.id === id)
+          if (!target || !queued) return
+          if (target.mode === "shell" && target.current.text) {
+            toast.show({ message: "Leave shell mode before undoing a queued prompt", variant: "error" })
+            return
+          }
+          void undoPending(queued.id, queued.payload, "undo")
+            .then((undone) => {
+              if (!undone || sessionDisposed) return
+              dialog.clear()
+              undone.composer?.focus()
+            })
+            .catch((error) => toast.error(error))
+        }}
+        onRefresh={() => {
+          data.session.pending.invalidate(sessionID)
+          void data.session.pending.sync(sessionID).catch((error) => toast.error(error))
+        }}
+        onMutate={async (edit) => {
+          await client.api.experimental.session.inbox.edit({ sessionID, payload: edit })
+          data.session.pending.invalidate(sessionID)
+          await data.session.pending.sync(sessionID).catch((error) => toast.error(error))
+        }}
+      />
+    ))
+  }
   const alignMessage = (messageID: string, top: number) => {
     scroll.stickyScroll = false
     setNavigationMessage(messageID)
@@ -1416,8 +1465,9 @@ export function Session(props: {
       },
     },
     {
-      title: "View queued prompts",
+      title: "Manage queued prompts",
       id: "session.queued_prompts",
+      slash: { name: "editqueue", aliases: ["queue"] },
       group: "Prompt",
       enabled: queuedPrompts().length > 0,
       run: openQueuedPrompts,

@@ -505,6 +505,13 @@ export type SessionMessageCompactionRunning = {
   summary: string
 }
 
+export type SessionInboxQueueEdit =
+  | { type: "edit"; sources: Array<{ id: SessionMessageID; revision: string }>; text: string; files?: Array<number> }
+  | { type: "delete"; sources: Array<{ id: SessionMessageID; revision: string }> }
+  | { type: "up"; sources: Array<{ id: SessionMessageID; revision: string }> }
+  | { type: "down"; sources: Array<{ id: SessionMessageID; revision: string }> }
+  | { type: "merge"; sources: Array<{ id: SessionMessageID; revision: string }>; text: string }
+
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
@@ -556,6 +563,7 @@ export type SessionInboxSynthetic = {
   id: SessionMessageID
   sessionID: SessionID
   time: { created: number }
+  experimental?: { revision: string }
   type: "synthetic"
   payload: SessionInboxSyntheticPayload
   delivery: SessionInboxDelivery
@@ -565,6 +573,7 @@ export type SessionInboxCompaction = {
   id: SessionMessageID
   sessionID: SessionID
   time: { created: number }
+  experimental?: { revision: string }
   type: "compaction"
   payload: SessionInboxCompactionPayload
   delivery: SessionInboxDelivery
@@ -1411,6 +1420,16 @@ export type SessionInboxDeliveryChanged = {
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
   data: { sessionID: SessionID; inboxID: SessionMessageID; delivery: SessionInboxDelivery }
+}
+
+export type SessionInboxEdited = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.inbox.edited"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; edit: SessionInboxQueueEdit }
 }
 
 export type SessionExecutionStarted = {
@@ -2453,6 +2472,7 @@ export type SessionInboxMove = {
   id: SessionMessageID
   sessionID: SessionID
   time: { created: number }
+  experimental?: { revision: string }
   type: "move"
   delivery: SessionInboxDelivery
   payload: SessionInboxMovePayload
@@ -2769,6 +2789,7 @@ export type ConfigEntry =
           portable_shell_scanner?: boolean
           codemode_vm?: boolean
           all_flags?: boolean
+          queue_manager?: boolean
           todo?: boolean
           media_blob?: boolean
           artifacts?: boolean
@@ -2821,6 +2842,7 @@ export type SessionInboxUser = {
   id: SessionMessageID
   sessionID: SessionID
   time: { created: number }
+  experimental?: { revision: string }
   type: "user"
   payload: SessionInboxUserPayload
   delivery: SessionInboxDelivery
@@ -3063,6 +3085,7 @@ export type SessionEventDurable =
   | SessionInboxEnqueued
   | SessionInboxCancelled
   | SessionInboxDeliveryChanged
+  | SessionInboxEdited
   | SessionExecutionStarted
   | SessionExecutionSucceeded
   | SessionExecutionFailed
@@ -3122,6 +3145,7 @@ export type V2Event =
   | SessionInboxEnqueued
   | SessionInboxCancelled
   | SessionInboxDeliveryChanged
+  | SessionInboxEdited
   | SessionExecutionStarted
   | SessionExecutionSucceeded
   | SessionExecutionFailed
@@ -4167,6 +4191,27 @@ export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
 
+export type ExperimentalSessionInboxEditInput = {
+  readonly sessionID: string
+  readonly payload:
+    | {
+        readonly type: "edit"
+        readonly sources: ReadonlyArray<{ readonly id: string; readonly revision: string }>
+        readonly text: string
+        readonly files?: ReadonlyArray<number>
+      }
+    | { readonly type: "delete"; readonly sources: ReadonlyArray<{ readonly id: string; readonly revision: string }> }
+    | { readonly type: "up"; readonly sources: ReadonlyArray<{ readonly id: string; readonly revision: string }> }
+    | { readonly type: "down"; readonly sources: ReadonlyArray<{ readonly id: string; readonly revision: string }> }
+    | {
+        readonly type: "merge"
+        readonly sources: ReadonlyArray<{ readonly id: string; readonly revision: string }>
+        readonly text: string
+      }
+}
+
+export type ExperimentalSessionInboxEditOutput = void
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 
 export type ExperimentalSessionInstructionsEntryListOutput = { data: Array<InstructionEntryInfo> }["data"]
@@ -4694,6 +4739,7 @@ export type EventSubscribeInput = {
         | "session.inbox.enqueued"
         | "session.inbox.cancelled"
         | "session.inbox.delivery.changed"
+        | "session.inbox.edited"
         | "session.execution.started"
         | "session.execution.succeeded"
         | "session.execution.failed"

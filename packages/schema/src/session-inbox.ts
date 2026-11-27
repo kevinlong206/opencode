@@ -4,7 +4,7 @@ import { Schema } from "effect"
 import { Location } from "./location.js"
 import { Project } from "./project.js"
 import { Attachment, Prompt } from "./prompt.js"
-import { DateTimeUtcFromMillis, optional, RelativePath } from "./schema.js"
+import { DateTimeUtcFromMillis, NonNegativeInt, optional, RelativePath } from "./schema.js"
 import { SessionID } from "./session-id.js"
 import { SessionMessage } from "./session-message.js"
 
@@ -64,6 +64,7 @@ const Enqueued = {
   id: SessionMessage.ID,
   sessionID: SessionID,
   time: Schema.Struct({ created: DateTimeUtcFromMillis }),
+  experimental: Schema.Struct({ revision: Schema.String }).pipe(optional),
 }
 
 export interface User extends Schema.Schema.Type<typeof User> {}
@@ -100,3 +101,21 @@ export const MediaInfo = Schema.Union([MediaUser, Synthetic, Compaction, Move]).
   Schema.annotate({ identifier: "Session.Inbox.MediaInfo" }),
 )
 export type MediaInfo = typeof MediaInfo.Type
+
+const QueueSource = Schema.Struct({ id: SessionMessage.ID, revision: Schema.String })
+const QueueSources = Schema.Array(QueueSource)
+
+/** References existing pending payloads; attachment bytes never round-trip through the editor. */
+export const QueueEdit = Schema.Union([
+  Schema.Struct({
+    type: Schema.tag("edit"),
+    sources: QueueSources,
+    text: Schema.String,
+    files: Schema.Array(NonNegativeInt).pipe(optional),
+  }),
+  Schema.Struct({ type: Schema.tag("delete"), sources: QueueSources }),
+  Schema.Struct({ type: Schema.tag("up"), sources: QueueSources }),
+  Schema.Struct({ type: Schema.tag("down"), sources: QueueSources }),
+  Schema.Struct({ type: Schema.tag("merge"), sources: QueueSources, text: Schema.String }),
+]).pipe(Schema.toTaggedUnion("type"), Schema.annotate({ identifier: "Session.Inbox.QueueEdit" }))
+export type QueueEdit = typeof QueueEdit.Type

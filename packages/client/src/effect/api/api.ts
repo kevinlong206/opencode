@@ -588,6 +588,15 @@ export type ExperimentalSessionWaitOperation<E = never> = (
   input: ExperimentalSessionWaitInput,
 ) => Effect.Effect<ExperimentalSessionWaitOutput, E>
 
+export type ExperimentalSessionInboxEditInput = {
+  readonly sessionID: Session.ID
+  readonly payload: SessionInbox.QueueEdit
+}
+export type ExperimentalSessionInboxEditOutput = void
+export type ExperimentalSessionInboxEditOperation<E = never> = (
+  input: ExperimentalSessionInboxEditInput,
+) => Effect.Effect<ExperimentalSessionInboxEditOutput, E>
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionInstructionsEntryListOutput = ReadonlyArray<InstructionEntry.Info>
 export type ExperimentalSessionInstructionsEntryListOperation<E = never> = (
@@ -835,6 +844,17 @@ export type ExperimentalSessionLogOutput =
             readonly inboxID: SessionMessage.ID
             readonly delivery: SessionInbox.Delivery
           }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.inbox.edited"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: { readonly sessionID: Session.ID; readonly edit: SessionInbox.QueueEdit }
         }
       | {
           readonly id: Event.ID
@@ -1447,6 +1467,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
+  readonly inbox: { readonly edit: ExperimentalSessionInboxEditOperation<E> }
   readonly instructions: {
     readonly entry: {
       readonly list: ExperimentalSessionInstructionsEntryListOperation<E>
@@ -2122,6 +2143,7 @@ export type EventSubscribeInput = {
         | "session.inbox.enqueued"
         | "session.inbox.cancelled"
         | "session.inbox.delivery.changed"
+        | "session.inbox.edited"
         | "session.execution.started"
         | "session.execution.succeeded"
         | "session.execution.failed"

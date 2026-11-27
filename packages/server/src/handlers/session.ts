@@ -1,5 +1,7 @@
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
+import { SessionInbox } from "@opencode/core/session/inbox"
+import { Flag } from "@opencode/core/flag"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -40,6 +42,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const transfer = yield* SessionTransfer.Service
     const instructions = yield* InstructionEntry.Service
     const instances = yield* Instance.Service
+    const inbox = yield* SessionInbox.Service
     const requireSession = (sessionID: Session.ID) =>
       session.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
     const requireOwnedForm = Effect.fnUntraced(function* (sessionID: Form.Info["sessionID"], formID: Form.ID) {
@@ -553,6 +556,27 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             Effect.catchTag("Session.NotFoundError", missingSession),
             Effect.catchTag("Session.InboxConflictError", () => Effect.void),
           )
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "session.inbox.edit",
+        Effect.fn(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          const enabled = yield* Flag.enabled("queue_manager").pipe(instances.provide(info), locationErrors)
+          if (!enabled)
+            return yield* new ServiceUnavailableError({
+              message: "Enable experimental.queue_manager to manage queued prompts",
+              service: "queue manager",
+            })
+          yield* inbox
+            .edit(ctx.params.sessionID, ctx.payload)
+            .pipe(
+              Effect.catchTag(
+                "SessionInbox.EditConflict",
+                (error) => new ConflictError({ resource: ctx.params.sessionID, message: error.message }),
+              ),
+            )
           return HttpApiSchema.NoContent.make()
         }),
       )

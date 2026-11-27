@@ -47,6 +47,98 @@ const enqueued: OpenCodeEvent = {
   },
 }
 
+test("queue edits invalidate an in-flight inbox snapshot and refetch the edited payload", async () => {
+  const stale = Promise.withResolvers<Response>()
+  const refreshed = Promise.withResolvers<void>()
+  let requests = 0
+  const edited = { ...item, delivery: "queue", payload: { text: "Edited queue text" } }
+  const setup = fixture(async () => {
+    requests++
+    if (requests === 1) return stale.promise
+    refreshed.resolve()
+    return Response.json({ data: [edited] })
+  })
+  try {
+    const reading = setup.data.session.pending.sync(item.sessionID)
+    setup.emit({
+      id: "evt_edited",
+      type: "session.inbox.edited",
+      created: 2,
+      durable: { aggregateID: item.sessionID, seq: 2, version: 1 },
+      data: {
+        sessionID: item.sessionID,
+        edit: {
+          type: "edit",
+          sources: [{ id: item.id, revision: "before" }],
+          text: edited.payload.text,
+        },
+      },
+    })
+    stale.resolve(Response.json({ data: [item] }))
+    await reading
+    await refreshed.promise
+    await setup.data.session.pending.sync(item.sessionID)
+    expect(requests).toBe(2)
+    expect(setup.data.session.pending.list(item.sessionID)).toEqual([edited])
+  } finally {
+    stale.resolve(Response.json({ data: [] }))
+    setup.dispose()
+  }
+})
+
+test.each(["delete", "merge"] as const)(
+  "a queue %s retracts cancelled transcript placeholders before refetch",
+  async (type) => {
+    const response = Promise.withResolvers<Response>()
+    const setup = fixture(() => response.promise)
+    const second = { ...item, id: "msg_second", delivery: "queue" as const, payload: { text: "Second" } }
+    try {
+      setup.emit({
+        ...enqueued,
+        data: { ...enqueued.data, item: { type: "user", delivery: "queue", payload: item.payload } },
+      })
+      setup.emit({
+        ...enqueued,
+        id: "evt_second",
+        data: {
+          ...enqueued.data,
+          inboxID: second.id,
+          item: { type: "user", delivery: "queue", payload: second.payload },
+        },
+      })
+      const sources = [item, second].map((item) => ({ id: item.id, revision: "before" }))
+      setup.emit({
+        id: "evt_edit",
+        type: "session.inbox.edited",
+        created: 3,
+        durable: { aggregateID: item.sessionID, seq: 3, version: 1 },
+        data: {
+          sessionID: item.sessionID,
+          edit: type === "delete" ? { type, sources: sources.slice(1) } : { type, sources, text: "Combined" },
+        },
+      })
+      expect(setup.data.session.message.get(item.sessionID, second.id)).toBeUndefined()
+      expect(setup.data.session.pending.list(item.sessionID).map((item) => item.id)).toEqual([item.id])
+      if (type === "merge") {
+        setup.emit({
+          id: "evt_delivered",
+          type: "session.inbox.delivered",
+          created: 4,
+          durable: { aggregateID: item.sessionID, seq: 4, version: 1 },
+          data: { sessionID: item.sessionID, inboxID: item.id },
+        })
+        expect(setup.data.session.message.get(item.sessionID, item.id)).toMatchObject({ text: "Combined" })
+      }
+      response.resolve(Response.json({ data: [] }))
+      await setup.data.session.pending.sync(item.sessionID)
+      expect(setup.data.session.message.get(item.sessionID, second.id)).toBeUndefined()
+    } finally {
+      response.resolve(Response.json({ data: [] }))
+      setup.dispose()
+    }
+  },
+)
+
 test.each(["delivered", "cancelled"] as const)(
   "a delayed inbox snapshot cannot resurrect a %s prompt",
   async (action) => {
@@ -142,7 +234,12 @@ test("a sequenced request leaves only once the prompt made before it has settled
   })
   try {
     // The prompt still prepares, as it does while a plugin readies the session for it.
-    const first = setup.data.session.prompt({ sessionID: item.sessionID, id: "msg_first", text: "First", prepare: () => prepared.promise })
+    const first = setup.data.session.prompt({
+      sessionID: item.sessionID,
+      id: "msg_first",
+      text: "First",
+      prepare: () => prepared.promise,
+    })
     const failing = setup.data.session.sequence(item.sessionID, () => Promise.reject(new Error("command failed")))
     const last = setup.data.session.sequence(item.sessionID, async () => void paths.push("shell"))
     const failed = failing.catch((error: Error) => error.message)

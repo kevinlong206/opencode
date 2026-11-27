@@ -1053,6 +1053,43 @@ export function createData(config: CreateDataInput) {
       case "session.inbox.delivery.changed":
         updatePending(event.data.sessionID, event.data.inboxID, event.data.delivery)
         return
+      case "session.inbox.edited": {
+        const edit = event.data.edit
+        const pending = store.session.pending[event.data.sessionID] ?? []
+        const sources = edit.sources.flatMap((source) => {
+          const item = pending.find((item) => item.id === source.id)
+          return item?.type === "user" ? [item] : []
+        })
+        const first = sources[0]
+        // Update the visible input before delivery can overtake the refetch. Attachment data comes from the
+        // admitted rows, not from the edit event. The server remains the authority for revisions and ordering.
+        if (first && (edit.type === "edit" || edit.type === "merge")) {
+          const files = sources.flatMap((item) => item.payload.files ?? [])
+          admitLocal({
+            ...first,
+            experimental: undefined,
+            payload: {
+              ...first.payload,
+              text: edit.text,
+              files: (edit.type === "edit" && edit.files
+                ? edit.files.flatMap((index) => (files[index] ? [files[index]] : []))
+                : files
+              ).map((file) => ({ ...file, mention: undefined })),
+              agents: sources
+                .flatMap((item) => item.payload.agents ?? [])
+                .map((agent) => ({ ...agent, mention: undefined })),
+              skills: sources
+                .flatMap((item) => item.payload.skills ?? [])
+                .map((skill) => ({ ...skill, mention: undefined })),
+            },
+          })
+        }
+        const removed = edit.type === "delete" ? edit.sources : edit.type === "merge" ? edit.sources.slice(1) : []
+        removed.forEach((source) => retractLocal(event.data.sessionID, source.id))
+        result.session.pending.invalidate(event.data.sessionID)
+        refresh(() => result.session.pending.sync(event.data.sessionID))
+        return
+      }
       case "session.inbox.cancelled": {
         retractLocal(event.data.sessionID, event.data.inboxID)
         compacting.get(event.data.sessionID)?.observed.add(event.data.inboxID)
